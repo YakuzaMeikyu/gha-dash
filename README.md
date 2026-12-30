@@ -186,6 +186,12 @@ defaults to `\\.\pipe\docker_engine`. See
 [docs/AUTOSCALING.md](docs/AUTOSCALING.md#bundled-docker-socket-scale-script)
 for the configuration reference.
 
+Jobs that call `docker build` or `docker pull` through the mounted socket use the
+host Docker daemon, whose proxy is separate from `runnerEnv`; see
+[Host Docker proxy and base image cache](docs/AUTOSCALING.md#host-docker-proxy-and-base-image-cache)
+for daemon proxy setup, base image pre-pull and the Docker Desktop
+`extra_hosts` caveat.
+
 ### Without Compose
 
 ```bash

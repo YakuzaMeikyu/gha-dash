@@ -216,6 +216,76 @@ configure the pool with `scaleCommand`:
 Custom scale commands remain supported: any command following the protocol
 above can drive a scale set, VM or other pool instead.
 
+### Host Docker proxy and base image cache
+
+Jobs that mount `/var/run/docker.sock` and run `docker build` or `docker pull`
+talk to the host Docker daemon (or BuildKit), not to processes inside the runner
+container:
+
+- `runnerEnv` entries such as `HTTP_PROXY` / `HTTPS_PROXY` only affect processes
+  started in the runner container (for example `actions/checkout` or
+  `npm install`). They do not configure image pulls performed by the daemon.
+- Base images such as `rust:1.85-bookworm`, `debian:bookworm-slim` and
+  `node:26-bookworm-slim` are resolved and pulled by the daemon. Locally loaded
+  or tagged images (`docker load`, `crane pull`) are not a substitute: BuildKit
+  can still re-resolve and pull missing layers from the registry, stalling the
+  job when Docker Hub is slow.
+
+Configure the daemon to use a proxy that can reach Docker Hub:
+
+- Docker Desktop: **Settings → Resources → Proxies → Manual proxy
+  configuration**; set both HTTP and HTTPS to the host proxy, for example
+  `http://127.0.0.1:12450`. Do not use `host.docker.internal` in this field: the
+  Docker Desktop backend cannot resolve it (`lookup host.docker.internal: no such
+host`). Restart Docker Desktop after changing the setting.
+- Linux (systemd): add a drop-in such as
+  `/etc/systemd/system/docker.service.d/http-proxy.conf`:
+
+  ```ini
+  [Service]
+  Environment="HTTP_PROXY=http://127.0.0.1:12450"
+  Environment="HTTPS_PROXY=http://127.0.0.1:12450"
+  Environment="NO_PROXY=localhost,127.0.0.1,.local"
+  ```
+
+  then run `sudo systemctl daemon-reload && sudo systemctl restart docker`. The
+  proxy must listen on an address reachable from the Docker daemon.
+
+Verify that the daemon picked up the proxy:
+
+```bash
+docker info
+```
+
+The output lists `HTTP Proxy` and `HTTPS Proxy` when they are active. Then
+pre-pull the base images while the daemon proxy works and warm each job's build
+cache once before scaling runners:
+
+```bash
+docker pull rust:1.85-bookworm
+docker pull debian:bookworm-slim
+docker pull node:26-bookworm-slim
+docker build -t build-check \
+  --build-arg RUST_IMAGE=rust:1.85-bookworm \
+  --build-arg RUNTIME_IMAGE=debian:bookworm-slim \
+  -f gateway/Dockerfile gateway
+```
+
+Adjust the image list and build command to the `ARG`/`FROM` lines and paths in
+your jobs' Dockerfiles. After a proxy change, `docker pull <base>` and the job's
+`docker build` are the quick self-checks: a job that stalls at
+`resolve docker.io/library/...` or layer download will keep timing out until the
+daemon itself can pull quickly.
+
+Docker Desktop also injects its proxy settings into container environments. If
+Compose defines `extra_hosts: ["host.docker.internal:host-gateway"]`, containers
+may resolve `host.docker.internal` to an unreachable gateway while the proxy is
+only reachable through Docker Desktop's own mapping, producing network errors
+such as `Client network socket disconnected before secure TLS connection was
+established`. Use one consistent proxy address for the daemon and containers, or
+remove the conflicting `extra_hosts` entry from the `gha-dash` service on Docker
+Desktop.
+
 ## Control and status API
 
 - `GET /api/autoscaling` — current `config` and last `status`.
