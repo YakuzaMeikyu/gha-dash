@@ -100,6 +100,48 @@ jobs:
       - name: Verify the tested source stayed unchanged
         run: git diff --exit-code
 
+  docker:
+    name: Build and smoke-test the Docker image
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: gho_ci_placeholder
+
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate the Compose configuration
+        run: docker compose config --quiet
+
+      - name: Build the Compose image
+        run: docker compose build
+
+      - name: Smoke-test the image CLI
+        run: docker run --rm gha-dash:local --version
+
+      - name: Smoke-test the container HTTP service
+        run: |
+          cat > /tmp/smoke-compose.yml <<'EOF'
+          services:
+            gha-dash:
+              environment:
+                GITHUB_API_URL: http://host.docker.internal:9999
+          EOF
+          node -e "require('node:http').createServer((request, response) => { const path = new URL(request.url, 'http://localhost').pathname; response.setHeader('content-type', 'application/json'); response.end(path === '/user' ? JSON.stringify({ login: 'smoke' }) : path === '/user/orgs' || path === '/user/repos' ? '[]' : path === '/rate_limit' ? JSON.stringify({ rate: { limit: 5000, remaining: 4999 } }) : '{}'); }).listen(9999, '0.0.0.0')" &
+          compose="docker compose -f docker-compose.yml -f /tmp/smoke-compose.yml"
+          $compose up -d
+          trap '$compose logs; $compose down -v' EXIT
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3131/ | grep -q "gha-dash"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::Container did not serve the UI on port 3131"
+          exit 1
+
   changelog:
     name: Read the version bump from CHANGELOG.md
     runs-on: ubuntu-24.04

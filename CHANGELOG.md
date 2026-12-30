@@ -7,6 +7,7 @@
 - **Run detail view** — open any run to see its jobs, steps, runner, live durations and on-demand job logs, with Re-run all jobs, Re-run failed jobs, Re-run job and Cancel run actions.
 - **Runner pools page** — self-hosted runners grouped by custom label with idle/busy/offline capacity, plus queued and running runs from the watched repositories.
 - **Local deployment options** — `GH_TOKEN`/`GITHUB_TOKEN`, `GHA_DASH_REPOS`, `GHA_DASH_CONFIG_DIR`, `GHA_DASH_PORT` and `GHA_DASH_REFRESH_INTERVAL` configure the panel without editing files; see `docs/LOCAL-CI.md`.
+- **Docker deployment** — multi-stage `Dockerfile`, `docker-compose.yml`, `.dockerignore` and `.env.example` run the panel on Windows Docker Desktop and Linux/macOS; `GHA_DASH_HOST` controls the bind address (the container binds `0.0.0.0` behind a `127.0.0.1` host port) and settings plus cache persist in the `gha-dash-data` volume.
 
 ### Maintenance
 

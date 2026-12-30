@@ -18,6 +18,12 @@ export function getConfigDir(): string {
   );
 }
 
+export function getListenHost(): string {
+  const host = process.env.GHA_DASH_HOST?.trim();
+  if (host) return host;
+  return "127.0.0.1";
+}
+
 /** Repositories pinned by GHA_DASH_REPOS (comma-separated), or null. */
 export function envRepos(): string[] | null {
   const raw = process.env.GHA_DASH_REPOS?.trim();

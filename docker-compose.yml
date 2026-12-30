@@ -1,0 +1,35 @@
+services:
+  gha-dash:
+    image: gha-dash:local
+    build:
+      context: .
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:26-alpine}
+    init: true
+    restart: unless-stopped
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - "127.0.0.1:${GHA_DASH_PORT:-3131}:3131"
+    environment:
+      GH_TOKEN: ${GH_TOKEN:?Set GH_TOKEN in .env}
+      GHA_DASH_REPOS: ${GHA_DASH_REPOS:-}
+      GHA_DASH_REFRESH_INTERVAL: ${GHA_DASH_REFRESH_INTERVAL:-}
+      GITHUB_API_URL: ${GITHUB_API_URL:-}
+    volumes:
+      - gha-dash-data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3131/').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  gha-dash-data:

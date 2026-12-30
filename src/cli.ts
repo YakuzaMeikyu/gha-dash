@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./server.js";
+import { getListenHost } from "./services/config.js";
 import {
   initAppState,
   startBackgroundRefresh,
@@ -45,6 +46,7 @@ Environment:
   GH_TOKEN / GITHUB_TOKEN       GitHub token (defaults to \`gh auth token\`)
   GHA_DASH_REPOS                Comma-separated owner/repo list to watch
   GHA_DASH_CONFIG_DIR           Directory for config.json and cache.json
+  GHA_DASH_HOST                 Bind address (default 127.0.0.1)
   GHA_DASH_PORT                 Server port (unless --port is passed)
   GHA_DASH_REFRESH_INTERVAL     Seconds between full refreshes
   GITHUB_API_URL                REST base URL (default https://api.github.com)`);
@@ -85,10 +87,10 @@ async function main() {
     flags.port ??
     (Number.isInteger(envPort) && envPort > 0 ? envPort : state.config.port);
 
-  const server = app.listen(port, "127.0.0.1", () => {
-    const url = `http://localhost:${port}`;
-    console.log(`\ngha-dash running at ${url}\n`);
-    if (flags.open) openBrowser(url);
+  const host = getListenHost();
+  const server = app.listen(port, host, () => {
+    console.log(`\ngha-dash running at http://localhost:${port}\n`);
+    if (flags.open) openBrowser(`http://localhost:${port}`);
   });
 
   startBackgroundRefresh();

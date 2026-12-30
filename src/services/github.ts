@@ -16,14 +16,16 @@ export function extractToken(): string {
     execSync("which gh", { stdio: "ignore" });
   } catch {
     throw new Error(
-      "gh CLI not found. Install it from https://cli.github.com/",
+      "gh CLI not found. Set GH_TOKEN or GITHUB_TOKEN, or install it from https://cli.github.com/",
     );
   }
 
   try {
     return execSync("gh auth token", { encoding: "utf-8" }).trim();
   } catch {
-    throw new Error("gh CLI not authenticated. Run: gh auth login");
+    throw new Error(
+      "No GitHub token. Set GH_TOKEN or GITHUB_TOKEN, or run: gh auth login",
+    );
   }
 }
 

@@ -91,7 +91,11 @@ lore). Key points:
 - **Config**: `~/.config/gha-dash/config.json` stores selected repos, available
   repos, cached branch names, and rate limit settings.
 - **Disk cache**: `~/.config/gha-dash/cache.json` — restarts don't refetch.
-- **Security**: localhost-only, token never exposed to browser, security headers.
+- **Security**: localhost by default (`GHA_DASH_HOST` overrides; the Docker image
+  binds `0.0.0.0` behind a `127.0.0.1` host port), token never exposed to
+  browser, security headers.
+- **Docker**: `Dockerfile` + `docker-compose.yml`; copy `.env.example` to `.env`
+  and run `docker compose up -d --build` (see README).
 - **Dev**: `npm run dev` runs Express (tsx watch) + Vite dev server concurrently.
   Open `http://localhost:5173` for Vue (proxies API to :3131).
 

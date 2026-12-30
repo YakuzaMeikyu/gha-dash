@@ -58,9 +58,15 @@ error; the rest of the panel keeps working.
 | `GH_TOKEN` / `GITHUB_TOKEN` | Use a token directly instead of calling `gh auth token` |
 | `GHA_DASH_REPOS`            | Pin the watched repositories (`owner/repo,owner/other`) |
 | `GHA_DASH_CONFIG_DIR`       | Directory for `config.json` and `cache.json`            |
+| `GHA_DASH_HOST`             | Bind address (default `127.0.0.1`)                      |
 | `GHA_DASH_PORT`             | Server port unless `--port` is passed                   |
 | `GHA_DASH_REFRESH_INTERVAL` | Seconds between full refreshes, overriding config       |
 | `GITHUB_API_URL`            | REST base URL (default `https://api.github.com`)        |
+
+In the container there is no `gh` CLI, so `GH_TOKEN` is required. The Docker
+image binds `0.0.0.0` internally and Compose publishes it on `127.0.0.1` only;
+settings and cache persist in the `gha-dash-data` volume. See
+[Docker](../README.md#docker).
 
 ## HTTP API used by the UI
 
