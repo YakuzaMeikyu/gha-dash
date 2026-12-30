@@ -1,8 +1,16 @@
-import { Router } from "express";
+import { Router, type Response } from "express";
 import { dispatchWorkflow, getDispatchInfo } from "../services/dispatch.js";
+import {
+  cancelWorkflowRun,
+  fetchJobLog,
+  fetchRunDetail,
+  rerunJob,
+  rerunWorkflow,
+} from "../services/runDetail.js";
 import { groupRunsByRepo } from "../services/workflows.js";
 import {
   getAppState,
+  getRunners,
   refreshAvailableRepos,
   refreshing,
   refreshRepo,
@@ -232,7 +240,141 @@ export function apiRoutes(): Router {
     }
   });
 
+  // GET /api/runs/:owner/:repo/:runId — run details with jobs and steps
+  router.get("/runs/:owner/:repo/:runId", async (req, res) => {
+    const runId = parseId(req.params.runId);
+    if (!runId) {
+      res.status(400).json({ error: "Invalid run id" });
+      return;
+    }
+    try {
+      const state = getAppState();
+      const detail = await fetchRunDetail(
+        state.runsOctokit,
+        req.params.owner,
+        req.params.repo,
+        runId,
+      );
+      res.json(detail);
+    } catch (err) {
+      sendGitHubError(res, err);
+    }
+  });
+
+  // POST /api/runs/:owner/:repo/:runId/rerun — re-run all or failed jobs
+  router.post("/runs/:owner/:repo/:runId/rerun", async (req, res) => {
+    const runId = parseId(req.params.runId);
+    if (!runId) {
+      res.status(400).json({ error: "Invalid run id" });
+      return;
+    }
+    const owner = req.params.owner;
+    const repo = req.params.repo;
+    const failedOnly = req.body?.failedOnly === true;
+    try {
+      const state = getAppState();
+      await rerunWorkflow(state.octokit, owner, repo, runId, failedOnly);
+      void refreshRepo(`${owner}/${repo}`).catch(() => {});
+      res.json({
+        ok: true,
+        message: failedOnly ? "Re-running failed jobs" : "Re-running all jobs",
+      });
+    } catch (err) {
+      sendGitHubError(res, err);
+    }
+  });
+
+  // POST /api/runs/:owner/:repo/:runId/cancel — cancel an active run
+  router.post("/runs/:owner/:repo/:runId/cancel", async (req, res) => {
+    const runId = parseId(req.params.runId);
+    if (!runId) {
+      res.status(400).json({ error: "Invalid run id" });
+      return;
+    }
+    const owner = req.params.owner;
+    const repo = req.params.repo;
+    try {
+      const state = getAppState();
+      await cancelWorkflowRun(state.octokit, owner, repo, runId);
+      void refreshRepo(`${owner}/${repo}`).catch(() => {});
+      res.json({ ok: true, message: "Cancelling run" });
+    } catch (err) {
+      sendGitHubError(res, err);
+    }
+  });
+
+  // POST /api/jobs/:owner/:repo/:jobId/rerun — re-run a single job
+  router.post("/jobs/:owner/:repo/:jobId/rerun", async (req, res) => {
+    const jobId = parseId(req.params.jobId);
+    if (!jobId) {
+      res.status(400).json({ error: "Invalid job id" });
+      return;
+    }
+    const owner = req.params.owner;
+    const repo = req.params.repo;
+    try {
+      const state = getAppState();
+      await rerunJob(state.octokit, owner, repo, jobId);
+      void refreshRepo(`${owner}/${repo}`).catch(() => {});
+      res.json({ ok: true, message: "Re-running job" });
+    } catch (err) {
+      sendGitHubError(res, err);
+    }
+  });
+
+  // GET /api/jobs/:owner/:repo/:jobId/log — download and decode a job log
+  router.get("/jobs/:owner/:repo/:jobId/log", async (req, res) => {
+    const jobId = parseId(req.params.jobId);
+    if (!jobId) {
+      res.status(400).json({ error: "Invalid job id" });
+      return;
+    }
+    try {
+      const state = getAppState();
+      const log = await fetchJobLog(
+        state.token,
+        req.params.owner,
+        req.params.repo,
+        jobId,
+      );
+      res.json(log);
+    } catch (err) {
+      sendGitHubError(res, err);
+    }
+  });
+
+  // GET /api/runners — self-hosted runner pools for the watched repos
+  router.get("/runners", async (req, res) => {
+    try {
+      const data = await getRunners(req.query.refresh === "1");
+      res.json(data);
+    } catch (err) {
+      sendGitHubError(res, err);
+    }
+  });
+
   return router;
+}
+
+function parseId(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function sendGitHubError(res: Response, err: unknown): void {
+  const status = (err as { status?: number }).status;
+  let message = (err as Error).message || "Request failed";
+  if (status === 403) {
+    message =
+      "Permission denied: the GitHub token lacks the required Actions access";
+  } else if (status === 404) {
+    message = "Not found on GitHub";
+  } else if (status === 422) {
+    message = `Validation error: ${message}`;
+  }
+  const code = status && status >= 400 && status < 600 ? status : 500;
+  res.status(code).json({ error: message });
 }
 
 function findRun(

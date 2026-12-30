@@ -1,7 +1,7 @@
 import type { Octokit } from "@octokit/rest";
 import { EventEmitter } from "node:events";
 import { Cache } from "./services/cache.js";
-import { readConfig, writeConfig } from "./services/config.js";
+import { envRepos, readConfig, writeConfig } from "./services/config.js";
 import { EtagCache, installEtagHook } from "./services/etagCache.js";
 import type { RepoStats } from "./services/github.js";
 import {
@@ -16,11 +16,12 @@ import {
   fetchUserRepos,
   fetchWorkflowRuns,
 } from "./services/github.js";
+import { fetchRunnersForRepos } from "./services/runners.js";
 import {
   computeNextRefresh,
   updateDurationHistory,
 } from "./services/scheduler.js";
-import type { AppConfig, WorkflowRun } from "./types.js";
+import type { AppConfig, RunnersResponse, WorkflowRun } from "./types.js";
 
 export interface AppState {
   config: AppConfig;
@@ -28,6 +29,8 @@ export interface AppState {
   octokit: Octokit;
   /** Uncached client used only for current Actions-run state. */
   runsOctokit: Octokit;
+  /** Token used for raw GitHub requests such as job-log downloads. */
+  token: string;
   etagCache: EtagCache;
   username: string;
   cache: Cache<WorkflowRun[]>;
@@ -39,6 +42,8 @@ export interface AppState {
    */
   workflowIds: Map<string, Set<number>>;
   rateLimit: { remaining: number; limit: number; checkedAt: Date } | null;
+  /** Short-lived cache for repository self-hosted runner listings. */
+  runnersCache: RunnersResponse | null;
 }
 
 let state: AppState | null = null;
@@ -66,6 +71,12 @@ export async function initAppState(): Promise<AppState> {
 
   const { data: user } = await octokit.users.getAuthenticated();
   const config = await readConfig();
+  const pinnedRepos = envRepos();
+  if (pinnedRepos) {
+    config.availableRepos = Array.from(
+      new Set([...config.availableRepos, ...pinnedRepos]),
+    );
+  }
 
   const cache = new Cache<WorkflowRun[]>(config.refreshInterval);
 
@@ -85,15 +96,40 @@ export async function initAppState(): Promise<AppState> {
     config,
     octokit,
     runsOctokit,
+    token,
     etagCache,
     username: user.login,
     cache,
     repoStats: new Map(),
     workflowIds: new Map(),
     rateLimit: null,
+    runnersCache: null,
   };
 
   return state;
+}
+
+const RUNNERS_CACHE_TTL_MS = 15_000;
+
+/**
+ * List self-hosted runners for the configured repositories. Results are cached
+ * briefly so dashboard polling does not multiply GitHub API calls.
+ */
+export async function getRunners(force = false): Promise<RunnersResponse> {
+  if (!state) {
+    throw new Error("App not initialized. Call initAppState() first.");
+  }
+  const cached = state.runnersCache;
+  if (
+    !force &&
+    cached &&
+    Date.now() - new Date(cached.checkedAt).getTime() < RUNNERS_CACHE_TTL_MS
+  ) {
+    return cached;
+  }
+  const data = await fetchRunnersForRepos(state.octokit, state.config.repos);
+  state.runnersCache = data;
+  return data;
 }
 
 /**
@@ -521,5 +557,6 @@ export async function updateConfig(updates: Partial<AppConfig>): Promise<void> {
   }
 
   state.config = { ...state.config, ...updates };
+  if (updates.repos !== undefined) state.runnersCache = null;
   await writeConfig(state.config);
 }

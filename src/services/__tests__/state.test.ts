@@ -4,6 +4,8 @@ import { defaultConfig, type WorkflowRun } from "../../types.js";
 import { Cache } from "../cache.js";
 
 const mockRun = (repo: string, workflowName: string): WorkflowRun => ({
+  runId: 1,
+  runNumber: 1,
   workflowId: 1,
   workflowName,
   repo,
@@ -17,6 +19,8 @@ const mockRun = (repo: string, workflowName: string): WorkflowRun => ({
   htmlUrl: "https://github.com/test",
   workflowPath: ".github/workflows/ci.yml",
   startedAt: new Date().toISOString(),
+  event: "push",
+  actor: "octocat",
 });
 
 describe("cache pruning on repo change", () => {

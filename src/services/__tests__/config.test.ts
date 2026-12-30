@@ -42,6 +42,39 @@ describe("readConfig", () => {
   });
 });
 
+describe("environment overrides", () => {
+  it("stores config in GHA_DASH_CONFIG_DIR when set", async () => {
+    const customDir = join(testDir, "custom-gha-dash");
+    vi.stubEnv("GHA_DASH_CONFIG_DIR", customDir);
+
+    await writeConfig({ ...defaultConfig, repos: ["env/repo"] });
+
+    const raw = await readFile(join(customDir, "config.json"), "utf-8");
+    expect(JSON.parse(raw).repos).toEqual(["env/repo"]);
+  });
+
+  it("pins GHA_DASH_REPOS and GHA_DASH_REFRESH_INTERVAL", async () => {
+    await writeConfig({ ...defaultConfig, repos: ["saved/repo"] });
+    vi.stubEnv("GHA_DASH_REPOS", "owner/one, owner/two");
+    vi.stubEnv("GHA_DASH_REFRESH_INTERVAL", "30");
+
+    const config = await readConfig();
+
+    expect(config.repos).toEqual(["owner/one", "owner/two"]);
+    expect(config.refreshInterval).toBe(30);
+  });
+
+  it("ignores blank and invalid environment values", async () => {
+    vi.stubEnv("GHA_DASH_REPOS", "   ");
+    vi.stubEnv("GHA_DASH_REFRESH_INTERVAL", "not-a-number");
+
+    const config = await readConfig();
+
+    expect(config.repos).toEqual(defaultConfig.repos);
+    expect(config.refreshInterval).toBe(defaultConfig.refreshInterval);
+  });
+});
+
 describe("writeConfig", () => {
   it("creates config directory and writes file", async () => {
     await writeConfig({ ...defaultConfig, repos: ["a/b"] });

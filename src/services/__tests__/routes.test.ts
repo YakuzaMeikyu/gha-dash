@@ -4,6 +4,8 @@ import type { WorkflowRun } from "../../types.js";
 import { Cache } from "../cache.js";
 
 const mockRun: WorkflowRun = {
+  runId: 1,
+  runNumber: 7,
   workflowId: 1,
   workflowName: "CI",
   repo: "owner/repo",
@@ -17,6 +19,8 @@ const mockRun: WorkflowRun = {
   htmlUrl: "https://github.com/owner/repo/actions/runs/1",
   workflowPath: ".github/workflows/ci.yml",
   startedAt: new Date().toISOString(),
+  event: "push",
+  actor: "octocat",
 };
 
 const cache = new Cache<WorkflowRun[]>(60);

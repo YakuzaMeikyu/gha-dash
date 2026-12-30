@@ -23,6 +23,8 @@ export const defaultConfig: AppConfig = {
 };
 
 export interface WorkflowRun {
+  runId: number;
+  runNumber: number;
   workflowId: number;
   workflowName: string;
   repo: string; // "owner/repo"
@@ -36,6 +38,8 @@ export interface WorkflowRun {
   htmlUrl: string;
   workflowPath: string; // e.g. ".github/workflows/ci.yml"
   startedAt: string; // ISO 8601 — run_started_at ?? created_at
+  event: string; // push, pull_request, workflow_dispatch, ...
+  actor: string | null; // login of the user who triggered the run
 }
 
 export type RunStatus =
@@ -70,6 +74,175 @@ export interface WorkflowDispatchInfo {
   workflowId: number;
   workflowName: string;
   inputs: DispatchInput[];
+}
+
+export interface WorkflowJobStep {
+  number: number;
+  name: string;
+  status: RunStatus;
+  conclusion: RunConclusion | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  duration: number | null; // milliseconds
+}
+
+export interface WorkflowJob {
+  id: number;
+  runId: number;
+  name: string;
+  status: RunStatus;
+  conclusion: RunConclusion | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  duration: number | null; // milliseconds
+  runnerName: string | null;
+  runnerGroupName: string | null;
+  labels: string[];
+  steps: WorkflowJobStep[];
+  htmlUrl: string;
+}
+
+export interface WorkflowRunDetail {
+  run: WorkflowRun;
+  runAttempt: number;
+  runStartedAt: string | null;
+  updatedAt: string;
+  jobs: WorkflowJob[];
+}
+
+export interface RunnerInfo {
+  id: number;
+  name: string;
+  os: string;
+  status: string; // online | offline
+  busy: boolean;
+  ephemeral: boolean;
+  version: string | null;
+  labels: string[];
+}
+
+export interface RunnerPool {
+  label: string;
+  total: number;
+  idle: number;
+  busy: number;
+  offline: number;
+  runners: RunnerInfo[];
+}
+
+export interface RunnersSummary {
+  total: number;
+  idle: number;
+  busy: number;
+  offline: number;
+}
+
+export interface RepoRunners {
+  repo: string;
+  runners: RunnerInfo[];
+  pools: RunnerPool[];
+  summary: RunnersSummary;
+  error: string | null;
+}
+
+export interface RunnersResponse {
+  repos: RepoRunners[];
+  checkedAt: string;
+}
+
+export interface JobLog {
+  log: string;
+  truncated: boolean;
+  bytes: number;
+}
+
+export const GENERIC_RUNNER_LABELS = new Set([
+  "self-hosted",
+  "linux",
+  "windows",
+  "macos",
+  "x64",
+  "x86",
+  "arm",
+  "arm64",
+  "amd64",
+  "aarch64",
+]);
+
+export const DEFAULT_RUNNER_POOL = "default";
+
+/** Labels that identify a pool, dropping GitHub's built-in OS/arch labels. */
+export function poolLabels(labels: string[]): string[] {
+  const custom = labels.filter(
+    (label) => !GENERIC_RUNNER_LABELS.has(label.toLowerCase()),
+  );
+  return custom.length > 0 ? custom : [DEFAULT_RUNNER_POOL];
+}
+
+/**
+ * Group runners by their custom labels so each elastic runner pool (for
+ * example `ci-checks`) shows its own capacity.
+ */
+export function groupRunnersIntoPools(runners: RunnerInfo[]): {
+  pools: RunnerPool[];
+  summary: RunnersSummary;
+} {
+  const byLabel = new Map<string, RunnerInfo[]>();
+  const summary: RunnersSummary = { total: 0, idle: 0, busy: 0, offline: 0 };
+  const order: string[] = [];
+
+  for (const runner of runners) {
+    summary.total++;
+    if (runner.status !== "online") summary.offline++;
+    else if (runner.busy) summary.busy++;
+    else summary.idle++;
+
+    for (const label of poolLabels(runner.labels)) {
+      const key = label.toLowerCase();
+      if (!byLabel.has(key)) {
+        byLabel.set(key, []);
+        order.push(key);
+      }
+      byLabel.get(key)!.push(runner);
+    }
+  }
+
+  const displayName = new Map<string, string>();
+  for (const key of order) {
+    for (const runner of byLabel.get(key)!) {
+      for (const label of runner.labels) {
+        if (label.toLowerCase() === key) {
+          displayName.set(key, label);
+        }
+      }
+    }
+    if (!displayName.has(key)) displayName.set(key, key);
+  }
+
+  const pools = order
+    .map((key) => {
+      const members = byLabel.get(key)!;
+      const pool: RunnerPool = {
+        label:
+          key === DEFAULT_RUNNER_POOL
+            ? DEFAULT_RUNNER_POOL
+            : displayName.get(key)!,
+        total: members.length,
+        idle: 0,
+        busy: 0,
+        offline: 0,
+        runners: members,
+      };
+      for (const runner of members) {
+        if (runner.status !== "online") pool.offline++;
+        else if (runner.busy) pool.busy++;
+        else pool.idle++;
+      }
+      return pool;
+    })
+    .sort((a, b) => a.label.localeCompare(b.label));
+
+  return { pools, summary };
 }
 
 /** Effective status for display: merges status + conclusion */

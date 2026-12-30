@@ -54,12 +54,14 @@ function makeState(): AppState {
     config: { ...defaultConfig },
     octokit,
     runsOctokit: createRunsOctokit("test-token"),
+    token: "test-token",
     etagCache,
     username: "test-user",
     cache: new Cache<WorkflowRun[]>(300),
     repoStats: new Map(),
     workflowIds: new Map(),
     rateLimit: null,
+    runnersCache: null,
   };
 }
 
@@ -160,6 +162,8 @@ describe("refreshRepoActive", () => {
     const state = makeState();
     const existing: WorkflowRun[] = [
       {
+        runId: 1,
+        runNumber: 1,
         workflowId: 100,
         workflowName: "wf-100",
         repo: "owner/repo",
@@ -173,6 +177,8 @@ describe("refreshRepoActive", () => {
         htmlUrl: "https://github.com/owner/repo/actions/runs/1",
         workflowPath: ".github/workflows/wf-100.yml",
         startedAt: now.toISOString(),
+        event: "push",
+        actor: "octocat",
       },
     ];
     state.cache.set("owner/repo", existing);
@@ -199,6 +205,8 @@ describe("refreshRepoActive", () => {
     const state = makeState();
     const existing: WorkflowRun[] = [
       {
+        runId: 1,
+        runNumber: 1,
         workflowId: 100,
         workflowName: "wf-100",
         repo: "owner/repo",
@@ -212,6 +220,8 @@ describe("refreshRepoActive", () => {
         htmlUrl: "https://github.com/owner/repo/actions/runs/1",
         workflowPath: ".github/workflows/wf-100.yml",
         startedAt: now.toISOString(),
+        event: "push",
+        actor: "octocat",
       },
     ];
     state.cache.set("owner/repo", existing);

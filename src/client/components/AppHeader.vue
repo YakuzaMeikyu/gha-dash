@@ -22,10 +22,26 @@ const route = useRoute();
       </router-link>
     </h1>
     <nav>
-      <template v-if="route.path === '/settings'">
-        <router-link to="/">&larr; Dashboard</router-link>
-      </template>
-      <template v-else>
+      <router-link
+        to="/"
+        class="nav-link"
+        :class="{ 'nav-active': route.path === '/' }"
+        >Actions</router-link
+      >
+      <router-link
+        to="/runners"
+        class="nav-link"
+        :class="{ 'nav-active': route.path.startsWith('/runners') }"
+        >Runners</router-link
+      >
+      <router-link
+        to="/settings"
+        class="nav-link"
+        :class="{ 'nav-active': route.path === '/settings' }"
+        >Settings</router-link
+      >
+      <template v-if="route.path !== '/settings'">
+        <span class="nav-sep" aria-hidden="true"></span>
         <RateLimitBadge :rate-limit="rateLimit ?? null" />
         <button
           type="button"
@@ -37,7 +53,6 @@ const route = useRoute();
           <RefreshIcon />
           Refresh
         </button>
-        <router-link to="/settings">&#9881; Settings</router-link>
       </template>
     </nav>
   </header>

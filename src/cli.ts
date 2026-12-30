@@ -31,7 +31,7 @@ function parseArgs(): { port?: number; open: boolean } {
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--help" || args[i] === "-h") {
-      console.log(`gha-dash v${getVersion()} — GitHub Actions dashboard
+      console.log(`gha-dash v${getVersion()} — local GitHub Actions CI panel
 
 Usage: gha-dash [options]
 
@@ -39,7 +39,14 @@ Options:
   -p, --port N   Server port (default: 3131, configurable in settings)
       --no-open  Don't auto-open browser
   -h, --help     Show this help
-  -v, --version  Show version`);
+  -v, --version  Show version
+
+Environment:
+  GH_TOKEN / GITHUB_TOKEN       GitHub token (defaults to \`gh auth token\`)
+  GHA_DASH_REPOS                Comma-separated owner/repo list to watch
+  GHA_DASH_CONFIG_DIR           Directory for config.json and cache.json
+  GHA_DASH_PORT                 Server port (unless --port is passed)
+  GHA_DASH_REFRESH_INTERVAL     Seconds between full refreshes`);
       process.exit(0);
     } else if (args[i] === "--version" || args[i] === "-v") {
       console.log(getVersion());
@@ -72,7 +79,10 @@ async function main() {
   const flags = parseArgs();
   const state = await initAppState();
   const app = createApp();
-  const port = flags.port ?? state.config.port;
+  const envPort = Number(process.env.GHA_DASH_PORT);
+  const port =
+    flags.port ??
+    (Number.isInteger(envPort) && envPort > 0 ? envPort : state.config.port);
 
   const server = app.listen(port, "127.0.0.1", () => {
     const url = `http://localhost:${port}`;

@@ -8,6 +8,10 @@ import { ACTIVE_STATUSES } from "./scheduler.js";
 const API_CONCURRENCY = 10;
 
 export function extractToken(): string {
+  const envToken =
+    process.env.GH_TOKEN?.trim() || process.env.GITHUB_TOKEN?.trim() || "";
+  if (envToken) return envToken;
+
   try {
     execSync("which gh", { stdio: "ignore" });
   } catch {
@@ -23,8 +27,14 @@ export function extractToken(): string {
   }
 }
 
+export function getApiBaseUrl(): string {
+  return (
+    process.env.GITHUB_API_URL?.trim() || "https://api.github.com"
+  ).replace(/\/+$/, "");
+}
+
 export function createOctokit(token: string): Octokit {
-  return new Octokit({ auth: token });
+  return new Octokit({ auth: token, baseUrl: getApiBaseUrl() });
 }
 
 /**
@@ -198,6 +208,79 @@ export async function fetchActiveWorkflowIds(
   return ids;
 }
 
+export interface ApiWorkflowRun {
+  id: number;
+  run_number?: number;
+  workflow_id: number;
+  name?: string | null;
+  head_branch?: string | null;
+  head_sha: string;
+  status?: string | null;
+  conclusion?: string | null;
+  created_at: string;
+  updated_at: string;
+  run_started_at?: string | null;
+  html_url: string;
+  display_title?: string | null;
+  path?: string | null;
+  event?: string | null;
+  actor?: { login?: string | null } | null;
+}
+
+/** Map a GitHub API workflow run into the dashboard's run shape. */
+export function toWorkflowRun(
+  owner: string,
+  repo: string,
+  run: ApiWorkflowRun,
+  resolved?: {
+    status?: string | null;
+    conclusion?: string | null;
+    updatedAt?: string | null;
+  },
+): WorkflowRun {
+  const status = (resolved?.status ??
+    run.status ??
+    "queued") as WorkflowRun["status"];
+  const conclusion = (resolved?.conclusion ??
+    run.conclusion ??
+    null) as WorkflowRun["conclusion"];
+  const updatedAt = resolved?.updatedAt ?? run.updated_at;
+  const duration =
+    status === "completed" && updatedAt
+      ? new Date(updatedAt).getTime() -
+        new Date(run.run_started_at ?? run.created_at).getTime()
+      : Date.now() - new Date(run.run_started_at ?? run.created_at).getTime();
+
+  // Derive workflow name from path: .github/workflows/build.yml → "build"
+  const path = run.path ?? "";
+  const fileName =
+    path
+      .split("/")
+      .pop()
+      ?.replace(/\.(yml|yaml)$/, "") ?? "";
+  const workflowName = fileName || (run.name ?? `Workflow ${run.workflow_id}`);
+
+  return {
+    runId: run.id,
+    runNumber: typeof run.run_number === "number" ? run.run_number : 0,
+    workflowId: run.workflow_id,
+    workflowName,
+    repo: `${owner}/${repo}`,
+    status,
+    conclusion,
+    branch: run.head_branch ?? "unknown",
+    commitSha: run.head_sha.slice(0, 7),
+    commitMessage: run.display_title ?? "",
+    duration,
+    createdAt: run.created_at,
+    htmlUrl: run.html_url,
+    workflowPath: path,
+    startedAt: run.run_started_at ?? run.created_at,
+    event: run.event ?? "unknown",
+    actor: run.actor?.login ?? null,
+  };
+}
+
 /**
  * Fetch workflow runs for a repo. Returns all active runs (queued, in_progress,
  * waiting, pending, requested) plus the latest completed run per workflow. If
@@ -267,37 +350,9 @@ export async function fetchWorkflowRuns(
       seenCompleted.add(run.workflow_id);
     }
 
-    const duration =
-      status === "completed" && updatedAt
-        ? new Date(updatedAt).getTime() -
-          new Date(run.run_started_at ?? run.created_at).getTime()
-        : Date.now() - new Date(run.run_started_at ?? run.created_at).getTime();
-
-    // Derive workflow name from path: .github/workflows/build.yml → "build"
-    const path = run.path ?? "";
-    const fileName =
-      path
-        .split("/")
-        .pop()
-        ?.replace(/\.(yml|yaml)$/, "") ?? "";
-    const workflowName =
-      fileName || (run.name ?? `Workflow ${run.workflow_id}`);
-
-    results.push({
-      workflowId: run.workflow_id,
-      workflowName,
-      repo: `${owner}/${repo}`,
-      status: status as WorkflowRun["status"],
-      conclusion: (conclusion as WorkflowRun["conclusion"]) ?? null,
-      branch: run.head_branch ?? "unknown",
-      commitSha: run.head_sha.slice(0, 7),
-      commitMessage: run.display_title ?? "",
-      duration,
-      createdAt: run.created_at,
-      htmlUrl: run.html_url,
-      workflowPath: path,
-      startedAt: run.run_started_at ?? run.created_at,
-    });
+    results.push(
+      toWorkflowRun(owner, repo, run, { status, conclusion, updatedAt }),
+    );
   }
 
   return results;

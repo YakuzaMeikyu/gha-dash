@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { type AppConfig, type CacheEntry, defaultConfig } from "../types.js";
 
 export function getConfigDir(): string {
+  const override = process.env.GHA_DASH_CONFIG_DIR?.trim();
+  if (override) return override;
   if (process.platform === "win32") {
     return join(
       process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"),
@@ -16,6 +18,24 @@ export function getConfigDir(): string {
   );
 }
 
+/** Repositories pinned by GHA_DASH_REPOS (comma-separated), or null. */
+export function envRepos(): string[] | null {
+  const raw = process.env.GHA_DASH_REPOS?.trim();
+  if (!raw) return null;
+  const repos = raw
+    .split(",")
+    .map((repo) => repo.trim())
+    .filter(Boolean);
+  return repos.length > 0 ? repos : null;
+}
+
+function envPositiveInt(name: string): number | null {
+  const raw = process.env[name]?.trim();
+  if (!raw) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
+}
+
 function configPath(): string {
   return join(getConfigDir(), "config.json");
 }
@@ -25,16 +45,23 @@ function cachePath(): string {
 }
 
 export async function readConfig(): Promise<AppConfig> {
+  let config: AppConfig = { ...defaultConfig };
   try {
     const raw = await readFile(configPath(), "utf-8");
     const parsed = JSON.parse(raw);
-    return { ...defaultConfig, ...parsed };
+    config = { ...defaultConfig, ...parsed };
   } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      return { ...defaultConfig };
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw err;
     }
-    throw err;
   }
+
+  const repos = envRepos();
+  if (repos) config.repos = repos;
+  const refreshInterval = envPositiveInt("GHA_DASH_REFRESH_INTERVAL");
+  if (refreshInterval) config.refreshInterval = refreshInterval;
+
+  return config;
 }
 
 export async function writeConfig(config: AppConfig): Promise<void> {

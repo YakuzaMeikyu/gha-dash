@@ -1,0 +1,83 @@
+# Local CI panel
+
+`gha-dash` is a local, GitHub Actions-style panel that sits next to an elastic
+self-hosted runner pool. GitHub still schedules jobs; the runner pool controls
+runner supply (warm or ephemeral containers registered with labels), and this
+panel shows the resulting CI activity.
+
+## What the panel reads
+
+| Panel area      | GitHub API                                                                              | Data                                                  |
+| --------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Actions         | `GET /repos/{owner}/{repo}/actions/runs`                                                | Active runs and the latest completed run per workflow |
+| Run detail      | `GET /repos/{owner}/{repo}/actions/runs/{run_id}` and `/jobs`                           | Jobs, steps, runner names, labels, durations          |
+| Job log         | `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs`                                  | Log archive, unzipped on the server, capped at 1 MiB  |
+| Runner pools    | `GET /repos/{owner}/{repo}/actions/runners`                                             | Self-hosted runners, status, busy flag, labels        |
+| Actions buttons | `POST .../runs/{run_id}/rerun`, `/rerun-failed-jobs`, `/cancel`, `/jobs/{job_id}/rerun` | Re-run and cancel controls                            |
+
+Runs and job details are polled; job logs are downloaded only when you press
+**View log**. Runner listings are cached for 15 seconds.
+
+## Pairing with an elastic runner pool
+
+A runner pool controller (for example JIT/ephemeral runner containers or a
+scale-set controller) registers runners against the repository with custom
+labels such as `ci-checks` (CI checks) and `ci-deploy` (deploy).
+The panel does not schedule jobs itself — GitHub matches queued jobs to online
+runners with matching labels.
+
+The Runners page groups registered runners by those custom labels and reports
+idle, busy and offline counts per pool, alongside the queued and running runs
+from the watched repositories. As the pool scales up or down, the pool cards
+and the queue tables change with the next refresh.
+
+Because the panel reads standard GitHub runner registrations, it works with any
+pool implementation: warm containers, JIT ephemeral runners, scale sets, or
+manually started runners.
+
+## Token permissions
+
+The token comes from `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`.
+
+| Capability                           | Required access                                 |
+| ------------------------------------ | ----------------------------------------------- |
+| List runs and job details            | Actions: read                                   |
+| Download job logs                    | Actions: read                                   |
+| List self-hosted runners             | Repository admin                                |
+| Re-run / cancel runs and re-run jobs | Actions: write                                  |
+| Trigger `workflow_dispatch`          | Actions: write + workflow scope for `gh` tokens |
+
+If a repository cannot list runners, only that repository's pool card shows an
+error; the rest of the panel keeps working.
+
+## Environment variables
+
+| Variable                    | Purpose                                                 |
+| --------------------------- | ------------------------------------------------------- |
+| `GH_TOKEN` / `GITHUB_TOKEN` | Use a token directly instead of calling `gh auth token` |
+| `GHA_DASH_REPOS`            | Pin the watched repositories (`owner/repo,owner/other`) |
+| `GHA_DASH_CONFIG_DIR`       | Directory for `config.json` and `cache.json`            |
+| `GHA_DASH_PORT`             | Server port unless `--port` is passed                   |
+| `GHA_DASH_REFRESH_INTERVAL` | Seconds between full refreshes, overriding config       |
+
+## HTTP API used by the UI
+
+- `GET /api/workflows` — grouped runs, errors, rate limit
+- `GET /api/runs/:owner/:repo/:runId` — run plus jobs and steps
+- `POST /api/runs/:owner/:repo/:runId/rerun` — body `{ "failedOnly": true|false }`
+- `POST /api/runs/:owner/:repo/:runId/cancel`
+- `POST /api/jobs/:owner/:repo/:jobId/rerun`
+- `GET /api/jobs/:owner/:repo/:jobId/log` — `{ log, truncated, bytes }`
+- `GET /api/runners` — runner pools per watched repo; `?refresh=1` bypasses the 15s cache
+- `GET /api/events` — server-sent events emitted after background refreshes
+
+## Limitations
+
+- Defaults to GitHub.com; set `GITHUB_API_URL` to point at a GitHub Enterprise Server REST endpoint. The UI links still use github.com URLs.
+- The panel shows runner pool state; starting or stopping pool containers is
+  left to the pool controller.
+- Job logs are truncated at 1 MiB in the panel; use the GitHub link on a job for
+  the complete log.
+- The runner list requires repository admin access. The queue is derived from
+  the cached workflow runs and is an estimate of GitHub's internal queue order,
+  which GitHub does not expose.
