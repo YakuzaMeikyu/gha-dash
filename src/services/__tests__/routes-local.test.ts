@@ -36,7 +36,7 @@ vi.mock("../../state.js", () => ({
     runsOctokit,
     token: "secret-token",
     cache: { entries: () => [] },
-    repoStats: new Map(),
+    repoCanPush: new Map(),
     rateLimit: null,
   }),
   refreshing: false,

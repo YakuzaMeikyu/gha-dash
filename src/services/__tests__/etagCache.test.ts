@@ -79,7 +79,6 @@ describe("installEtagHook", () => {
     const seenIfNoneMatch: (string | null)[] = [];
     const realData = {
       default_branch: "main",
-      open_issues_count: 3,
       id: 1,
       name: "repo",
       full_name: "owner/repo",
@@ -340,16 +339,19 @@ describe("installEtagHook", () => {
     const seenSkipHeader: (string | null)[] = [];
     server.use(
       http.get(
-        "https://api.github.com/repos/owner/repo/pulls",
+        "https://api.github.com/repos/owner/repo/actions/runs",
         ({ request }) => {
           seenIfNoneMatch.push(request.headers.get("if-none-match"));
           seenSkipHeader.push(request.headers.get(SKIP_ETAG_CACHE_HEADER));
-          return HttpResponse.json([{ id: 1, number: 1, state: "open" }], {
-            headers: {
-              etag: '"pulls-v1"',
-              link: '<https://api.github.com/repos/owner/repo/pulls?per_page=1&page=25>; rel="last"',
+          return HttpResponse.json(
+            { total_count: 1, workflow_runs: [{ id: 1 }] },
+            {
+              headers: {
+                etag: '"runs-v1"',
+                link: '<https://api.github.com/repos/owner/repo/actions/runs?per_page=100&page=25>; rel="last"',
+              },
             },
-          });
+          );
         },
       ),
     );
@@ -359,20 +361,18 @@ describe("installEtagHook", () => {
     installEtagHook(octokit, cache);
 
     // First call with skip header — bypasses If-None-Match but caches result.
-    await octokit.pulls.list({
+    await octokit.actions.listWorkflowRunsForRepo({
       owner: "owner",
       repo: "repo",
-      state: "open",
-      per_page: 1,
+      per_page: 100,
       headers: { [SKIP_ETAG_CACHE_HEADER]: "1" },
     });
     // Second call also with skip header — still bypasses If-None-Match even
     // though cache now has an entry; re-caches the fresh response.
-    await octokit.pulls.list({
+    await octokit.actions.listWorkflowRunsForRepo({
       owner: "owner",
       repo: "repo",
-      state: "open",
-      per_page: 1,
+      per_page: 100,
       headers: { [SKIP_ETAG_CACHE_HEADER]: "1" },
     });
 
@@ -391,13 +391,14 @@ describe("installEtagHook", () => {
     let phase = 1;
     server.use(
       http.get(
-        "https://api.github.com/repos/owner/repo/pulls",
+        "https://api.github.com/repos/owner/repo/actions/runs",
         ({ request }) => {
           const ifNoneMatch = request.headers.get("if-none-match");
           if (phase === 1) {
-            return HttpResponse.json([{ id: 1, number: 1, state: "open" }], {
-              headers: { etag: '"v1"' },
-            });
+            return HttpResponse.json(
+              { total_count: 1, workflow_runs: [{ id: 1 }] },
+              { headers: { etag: '"v1"' } },
+            );
           }
           // Phase 2: data genuinely changed. A normal conditional request
           // would 304 (simulating GitHub's lagging ETag) — the skip-header
@@ -409,10 +410,7 @@ describe("installEtagHook", () => {
             });
           }
           return HttpResponse.json(
-            [
-              { id: 1, number: 1, state: "open" },
-              { id: 2, number: 2, state: "open" },
-            ],
+            { total_count: 2, workflow_runs: [{ id: 1 }, { id: 2 }] },
             { headers: { etag: '"v2"' } },
           );
         },
@@ -424,25 +422,31 @@ describe("installEtagHook", () => {
     installEtagHook(octokit, cache);
 
     // Phase 1: normal request populates cache with v1.
-    const r1 = await octokit.pulls.list({ owner: "owner", repo: "repo" });
-    expect(r1.data.length).toBe(1);
+    const r1 = await octokit.actions.listWorkflowRunsForRepo({
+      owner: "owner",
+      repo: "repo",
+      per_page: 100,
+    });
+    expect(r1.data.workflow_runs.length).toBe(1);
 
     // Phase 2: skip-header call must ignore the cached v1 ETag, receive
     // fresh data, and update the cache to v2.
     phase = 2;
-    const r2 = await octokit.pulls.list({
+    const r2 = await octokit.actions.listWorkflowRunsForRepo({
       owner: "owner",
       repo: "repo",
+      per_page: 100,
       headers: { [SKIP_ETAG_CACHE_HEADER]: "1" },
     });
-    expect(r2.data.length).toBe(2);
+    expect(r2.data.workflow_runs.length).toBe(2);
 
     const entry = cache.get(
       EtagCache.keyFor({
         method: "GET",
-        url: "/repos/{owner}/{repo}/pulls",
+        url: "/repos/{owner}/{repo}/actions/runs",
         owner: "owner",
         repo: "repo",
+        per_page: 100,
       }),
     );
     expect(entry?.etag).toBe('"v2"');

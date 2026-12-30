@@ -8,8 +8,8 @@ import type { OctokitResponse } from "@octokit/types";
  * endpoint we use. A 304 Not Modified response **does not count** against the
  * rate limit, so caching ETags is essentially free quota for unchanged data.
  *
- * Most polling cycles return identical data (no new runs, no new PRs, no
- * workflow changes), which means most requests can be 304s in steady state.
+ * Most polling cycles return identical data (no new runs, no workflow
+ * changes), which means most requests can be 304s in steady state.
  *
  * Not persisted to disk — the cache rebuilds itself within one refresh cycle
  * after process restart, and persisting raw API responses would bloat the
@@ -25,10 +25,9 @@ export interface EtagEntry {
 
 /**
  * Sentinel header that callers set to opt out of ETag caching for a single
- * request. Used by callers that depend on the *current* Link header (e.g.
- * fetchRepoStats reads `rel="last"` to count open PRs, which would go stale
- * if served from a 304 cache because GitHub's ETag for `pulls.list` only
- * hashes the visible body, not the full list state).
+ * request. Used by callers that need ground truth instead of a conditional
+ * 304, such as the rate-limit endpoint and an explicit repository-list
+ * refresh.
  */
 export const SKIP_ETAG_CACHE_HEADER = "x-skip-etag-cache";
 

@@ -1,12 +1,11 @@
 import type { AppState } from "../state.js";
 import type { CacheEntry, WorkflowRun } from "../types.js";
-import type { RepoStats } from "./github.js";
 
 export interface RepoGroup {
   repo: string;
   runs: WorkflowRun[];
   error: string | null;
-  stats: RepoStats | null;
+  canPush: boolean;
 }
 
 export function groupRunsByRepo(state: AppState): RepoGroup[] {
@@ -35,7 +34,7 @@ export function groupRunsByRepo(state: AppState): RepoGroup[] {
       repo,
       runs,
       error: typed.error,
-      stats: state.repoStats.get(repo) ?? null,
+      canPush: state.repoCanPush.get(repo) ?? false,
     });
   }
 

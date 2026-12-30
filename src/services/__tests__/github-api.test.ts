@@ -6,6 +6,7 @@ import { EtagCache, installEtagHook } from "../etagCache.js";
 import {
   createRunsOctokit,
   fetchActiveWorkflowIds,
+  fetchAllRuns,
   fetchRepoMeta,
   fetchUserRepos,
   fetchWorkflowRuns,
@@ -65,12 +66,13 @@ describe("createRunsOctokit", () => {
 });
 
 describe("fetchRepoMeta", () => {
-  it("returns default branch and open issues count", async () => {
+  it("returns default branch and push permission without reading issue counts", async () => {
     server.use(
       http.get("https://api.github.com/repos/owner/repo", () => {
         return HttpResponse.json({
           default_branch: "develop",
           open_issues_count: 7,
+          permissions: { push: true },
           id: 1,
           name: "repo",
           full_name: "owner/repo",
@@ -80,8 +82,63 @@ describe("fetchRepoMeta", () => {
     );
 
     const meta = await fetchRepoMeta(makeOctokit(), "owner", "repo");
-    expect(meta.defaultBranch).toBe("develop");
-    expect(meta.openIssuesAndPrs).toBe(7);
+    expect(meta).toEqual({ defaultBranch: "develop", canPush: true });
+  });
+});
+
+describe("fetchAllRuns", () => {
+  it("only calls Actions and repository metadata endpoints", async () => {
+    server.use(
+      http.get("https://api.github.com/repos/owner/repo", () => {
+        return HttpResponse.json({
+          default_branch: "main",
+          open_issues_count: 9,
+          permissions: { push: true },
+        });
+      }),
+      http.get(
+        "https://api.github.com/repos/owner/repo/actions/workflows",
+        () => {
+          return HttpResponse.json({
+            total_count: 1,
+            workflows: [{ id: 100, state: "active" }],
+          });
+        },
+      ),
+      http.get("https://api.github.com/repos/owner/repo/actions/runs", () => {
+        return HttpResponse.json({
+          total_count: 1,
+          workflow_runs: [
+            {
+              id: 1,
+              workflow_id: 100,
+              head_branch: "main",
+              head_sha: "abc1234567890",
+              status: "completed",
+              conclusion: "success",
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+              run_started_at: new Date().toISOString(),
+              html_url: "https://github.com/owner/repo/actions/runs/1",
+              display_title: "Run #1",
+              path: ".github/workflows/ci.yml",
+            },
+          ],
+        });
+      }),
+    );
+
+    const result = await fetchAllRuns(
+      makeOctokit(),
+      createRunsOctokit("test-token"),
+      ["owner/repo"],
+      {},
+    );
+
+    expect(result.errors.size).toBe(0);
+    expect(result.runs.get("owner/repo")).toHaveLength(1);
+    expect(result.canPush.get("owner/repo")).toBe(true);
+    expect(result.discoveredBranches).toEqual({ "owner/repo": "main" });
   });
 });
 

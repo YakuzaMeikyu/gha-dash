@@ -15,6 +15,7 @@
 
 ### Fixes
 
+- **Actions-only panel** — refresh no longer calls Pull requests or Issues endpoints and repository headers drop the PR/issue counters, so a fine-grained token limited to Actions, runners and repository metadata loads the panel instead of failing; full refreshes now cost one counted request per repository.
 - **Hardened local actions and refreshes** — action routes require JSON, reject cross-origin requests and only act on watched repositories; legacy disk caches are normalised; runner refresh respects the rate-limit floor and latches admin-permission failures; job logs stream with bounded memory; run detail keeps polling after an action.
 
 ## [1.0.2] - 2026-11-04

@@ -50,9 +50,7 @@ vi.mock("../../state.js", () => ({
     octokit: {},
     username: "testuser",
     cache,
-    repoStats: new Map([
-      ["owner/repo", { openPrs: 2, openIssues: 3, canPush: true }],
-    ]),
+    repoCanPush: new Map([["owner/repo", true]]),
     rateLimit: { remaining: 4999, limit: 5000, checkedAt: new Date() },
   }),
   refreshing: false,
@@ -85,6 +83,8 @@ describe("API routes", () => {
     expect(res.body.groups[0].repo).toBe("owner/repo");
     expect(res.body.groups[0].runs).toHaveLength(1);
     expect(res.body.groups[0].runs[0].workflowName).toBe("CI");
+    expect(res.body.groups[0].canPush).toBe(true);
+    expect(res.body.groups[0].stats).toBeUndefined();
     expect(res.body.rateLimit.remaining).toBe(4999);
     expect(res.body.rateLimit.limit).toBe(5000);
     expect(res.body.errors).toHaveLength(0);

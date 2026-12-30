@@ -14,6 +14,10 @@ panel shows the resulting CI activity.
 | Job log         | `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs`                                  | Log archive streamed and unzipped on the server, capped at 1 MiB |
 | Runner pools    | `GET /repos/{owner}/{repo}/actions/runners`                                             | Self-hosted runners, status, busy flag, labels                   |
 | Actions buttons | `POST .../runs/{run_id}/rerun`, `/rerun-failed-jobs`, `/cancel`, `/jobs/{job_id}/rerun` | Re-run and cancel controls                                       |
+| Repo header     | `GET /repos/{owner}/{repo}` and `GET .../actions/workflows`                             | Default branch, push permission and active workflow IDs          |
+
+The panel never calls Pull requests or Issues endpoints; the repository header
+shows only a link to the repository, not PR or issue counts.
 
 Runs and job details are polled; job logs are downloaded only when you press
 **View log**. Runner listings are cached for 45 seconds, share in-flight
@@ -47,8 +51,10 @@ The token comes from `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`.
 | List self-hosted runners             | Repository admin                                |
 | Re-run / cancel runs and re-run jobs | Actions: write                                  |
 | Trigger `workflow_dispatch`          | Actions: write + workflow scope for `gh` tokens |
+| Repository metadata and discovery    | Metadata: read                                  |
 
-If a repository cannot list runners, only that repository's pool card shows an
+A fine-grained token does not need Pull requests or Issues permissions. If a
+repository cannot list runners, only that repository's pool card shows an
 error; the rest of the panel keeps working.
 
 ## Environment variables

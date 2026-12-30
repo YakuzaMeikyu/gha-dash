@@ -45,6 +45,9 @@ the UI or through environment variables.
 - Trigger `workflow_dispatch` workflows with typed input forms
 - Dark mode (automatic via OS preference)
 - Works immediately — discovers your repos on first run, no config needed
+- Actions-only access — the panel never calls Pull requests or Issues APIs, so
+  a fine-grained token only needs Actions and runner access plus repository
+  metadata
 
 ## Screenshots
 
@@ -64,7 +67,8 @@ and this panel shows what is queued, what is running, which pool has capacity,
 and how each job and step progressed.
 
 See [docs/LOCAL-CI.md](docs/LOCAL-CI.md) for the data flow, token permissions,
-environment variables and the HTTP API the UI uses.
+environment variables and the HTTP API the UI uses. Pull requests and Issues
+repository permissions are not required.
 
 ## Configuration
 

@@ -3,7 +3,6 @@ import { EventEmitter } from "node:events";
 import { Cache } from "./services/cache.js";
 import { envRepos, readConfig, writeConfig } from "./services/config.js";
 import { EtagCache, installEtagHook } from "./services/etagCache.js";
-import type { RepoStats } from "./services/github.js";
 import {
   createOctokit,
   createRunsOctokit,
@@ -12,7 +11,6 @@ import {
   fetchAllRuns,
   fetchRateLimit,
   fetchRepoMeta,
-  fetchRepoStats,
   fetchUserRepos,
   fetchWorkflowRuns,
 } from "./services/github.js";
@@ -40,7 +38,7 @@ export interface AppState {
   etagCache: EtagCache;
   username: string;
   cache: Cache<WorkflowRun[]>;
-  repoStats: Map<string, RepoStats>;
+  repoCanPush: Map<string, boolean>;
   /**
    * Active (non-deleted) workflow IDs per repo, captured during the most
    * recent full refresh. Used by refreshRepoActive() to filter out runs for
@@ -60,7 +58,7 @@ export const stateEvents = new EventEmitter();
 let refreshPromise: Promise<void> | null = null;
 let refreshTimeout: ReturnType<typeof setTimeout> | null = null;
 let fullRefreshTimeout: ReturnType<typeof setTimeout> | null = null;
-const BASELINE_COUNTED_CALLS_PER_REPO = 2;
+const BASELINE_COUNTED_CALLS_PER_REPO = 1;
 
 export function getAppState(): AppState {
   if (!state)
@@ -118,7 +116,7 @@ export async function initAppState(): Promise<AppState> {
     etagCache,
     username: user.login,
     cache,
-    repoStats: new Map(),
+    repoCanPush: new Map(),
     workflowIds: new Map(),
     rateLimit: null,
     runnersCache: null,
@@ -292,7 +290,7 @@ async function doRefresh(): Promise<void> {
     // Calculate how many repos we can afford to refresh this cycle
     const maxRepos = computeBudget(state, repos.length);
 
-    const { runs, stats, errors, discoveredBranches, workflowIds } =
+    const { runs, canPush, errors, discoveredBranches, workflowIds } =
       await fetchAllRuns(
         state.octokit,
         state.runsOctokit,
@@ -305,8 +303,8 @@ async function doRefresh(): Promise<void> {
       state.cache.set(repo, repoRuns);
     }
 
-    for (const [repo, repoStats] of stats) {
-      state.repoStats.set(repo, repoStats);
+    for (const [repo, pushAllowed] of canPush) {
+      state.repoCanPush.set(repo, pushAllowed);
     }
 
     // Capture active workflow IDs so refreshRepoActive can filter deleted
@@ -396,10 +394,10 @@ async function doRefresh(): Promise<void> {
 
 /**
  * Compute how many repos we can refresh this cycle based on rate limit budget.
- * Full refresh spends at least two counted calls per repo: PR stats and runs.
+ * Full refresh spends at least one counted call per repo: workflow runs.
  * Active runs add check-suite calls after the baseline budget is calculated;
- * other repo/workflow requests are conditional and count only on ETag misses.
- * Returns undefined if no budget constraint applies (fetch all).
+ * repository metadata and workflow-list requests are conditional and count
+ * only on ETag misses. Returns undefined if no budget constraint applies.
  */
 export function computeBudget(
   state: AppState,
@@ -515,7 +513,7 @@ export async function refreshRepo(fullName: string): Promise<void> {
 
   const [owner, repo] = fullName.split("/");
 
-  // Fetch repo metadata (branch + issue count)
+  // Fetch repo metadata (branch + push permission)
   const meta = await fetchRepoMeta(state.octokit, owner, repo);
   if (!state.config.branches[fullName]) {
     state.config.branches[fullName] = meta.defaultBranch;
@@ -523,17 +521,8 @@ export async function refreshRepo(fullName: string): Promise<void> {
   }
 
   try {
-    const [activeIds, repoStats] = await Promise.all([
-      fetchActiveWorkflowIds(state.octokit, owner, repo),
-      fetchRepoStats(
-        state.octokit,
-        owner,
-        repo,
-        meta.openIssuesAndPrs,
-        meta.canPush,
-      ),
-    ]);
-    state.repoStats.set(fullName, repoStats);
+    const activeIds = await fetchActiveWorkflowIds(state.octokit, owner, repo);
+    state.repoCanPush.set(fullName, meta.canPush);
     state.workflowIds.set(fullName, activeIds);
 
     const runs = await fetchWorkflowRuns(
@@ -565,10 +554,9 @@ export async function refreshRepo(fullName: string): Promise<void> {
 
 /**
  * Targeted active-poll refresh for a single repo. Only fetches workflow runs
- * — skips repo metadata, workflow list, and PR/issue stats since none of
- * those change at the active-poll cadence (every ~15s while a run is in
- * flight). Fetches runs plus the check suite for each active run, while
- * skipping repo metadata, workflow lists, and PR/issue stats.
+ * plus the check suite for each active run, skipping repository metadata and
+ * workflow lists since neither changes at the active-poll cadence (every ~15s
+ * while a run is in flight).
  *
  * Uses state.workflowIds (captured during the most recent full refresh) to
  * filter out runs for deleted workflows. If a repo has no cached workflowIds

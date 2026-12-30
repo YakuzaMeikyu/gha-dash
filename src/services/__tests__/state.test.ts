@@ -120,16 +120,16 @@ describe("computeBudget", () => {
     } as AppState;
   }
 
-  it("budgets two counted calls per repo when constrained by the rate-limit floor", () => {
-    const state = makeBudgetState(600, 5000, { rateLimitFloor: 500 });
+  it("budgets one counted call per repo when constrained by the rate-limit floor", () => {
+    const state = makeBudgetState(550, 5000, { rateLimitFloor: 500 });
 
     expect(computeBudget(state, 1000)).toBe(50);
   });
 
-  it("fetches all repos when the two-call budget can cover them", () => {
-    const state = makeBudgetState(610, 5000, { rateLimitFloor: 500 });
+  it("fetches all repos when the one-call budget can cover them", () => {
+    const state = makeBudgetState(550, 5000, { rateLimitFloor: 500 });
 
-    expect(computeBudget(state, 55)).toBeUndefined();
+    expect(computeBudget(state, 50)).toBeUndefined();
   });
 
   it("returns zero when no calls are available above the floor", () => {
