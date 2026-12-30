@@ -168,9 +168,15 @@ container mode) and with Docker Engine on macOS/Linux.
 ### Autoscaling with Docker
 
 The image includes `dist/scale-pool.js`, which starts and stops runner
-containers through the Docker socket. Copy the example config, fill in the
-runner image/environment for your pool, then start with the autoscaling
-override so the socket and config are mounted into the panel container:
+containers through the Docker socket. Containerized runners that run jobs
+calling `docker run` or reaching `127.0.0.1` ports need a host-visible work
+directory and host networking; see
+[Containerized runners and Docker jobs](docs/AUTOSCALING.md#containerized-runners-and-docker-jobs)
+and
+[scale-pool.config.containerized-runner.example.json](scripts/scale-pool.config.containerized-runner.example.json).
+Copy the example config, fill in the runner image/environment for your pool,
+then start with the autoscaling override so the socket and config are mounted
+into the panel container:
 
 ```bash
 cp scripts/scale-pool.config.example.json scale-pool.config.json
