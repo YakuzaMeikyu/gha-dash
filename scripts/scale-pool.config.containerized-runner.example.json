@@ -7,22 +7,18 @@
     "RUNNER_TOKEN": "{{token}}",
     "RUNNER_NAME": "{{runnerName}}",
     "RUNNER_LABELS": "{{labels}}",
-    "RUNNER_WORKDIR": "/gha-work/{{runnerName}}",
     "HTTP_PROXY": "http://host.docker.internal:12450",
     "HTTPS_PROXY": "http://host.docker.internal:12450",
-    "NO_PROXY": "localhost,127.0.0.1,.local",
-    "GIT_CONFIG_COUNT": "2",
-    "GIT_CONFIG_KEY_0": "url.file:///git-mirror/repo.git.insteadOf",
-    "GIT_CONFIG_VALUE_0": "https://github.com/owner/repo",
-    "GIT_CONFIG_KEY_1": "url.file:///git-mirror/repo.git.insteadOf",
-    "GIT_CONFIG_VALUE_1": "https://github.com/owner/repo.git"
+    "NO_PROXY": "localhost,127.0.0.1,.local"
   },
   "hostConfig": {
-    "NetworkMode": "host",
-    "Binds": [
-      "/var/run/docker.sock:/var/run/docker.sock",
-      "/gha-work:/gha-work",
-      "gha-git-mirror:/git-mirror:ro"
-    ]
+    "Binds": ["/var/run/docker.sock:/var/run/docker.sock"]
+  },
+  "runnerWorkdir": "/gha-work",
+  "hostNetwork": true,
+  "gitMirror": {
+    "repos": ["owner/repo"],
+    "volume": "gha-git-mirror",
+    "mountPath": "/git-mirror"
   }
 }

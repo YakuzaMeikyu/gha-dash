@@ -1,0 +1,35 @@
+services:
+  git-mirror:
+    image: myoung34/github-runner:latest
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -euo pipefail
+        auth="AUTHORIZATION: basic $$(printf 'x-access-token:%s' "$$GH_TOKEN" | base64 | tr -d '\n')"
+        while true; do
+          IFS=',' read -ra repos <<< "$$MIRROR_REPOS"
+          for repo in "$${repos[@]}"; do
+            repo="$$(printf '%s' "$$repo" | tr -d '[:space:]')"
+            if [ -z "$$repo" ]; then
+              continue
+            fi
+            dir="/mirror/$${repo//\//__}.git"
+            if [ ! -d "$$dir" ]; then
+              git -c http.extraHeader="$$auth" clone --mirror "https://github.com/$$repo" "$$dir" || echo "mirror: clone failed for $$repo"
+            else
+              git --git-dir="$$dir" -c http.extraHeader="$$auth" remote update --prune || echo "mirror: update failed for $$repo"
+            fi
+          done
+          sleep 20
+        done
+    restart: unless-stopped
+    environment:
+      GH_TOKEN: ${GH_TOKEN:?Set GH_TOKEN in .env}
+      MIRROR_REPOS: ${GHA_DASH_MIRROR_REPOS:-owner/repo}
+      HTTP_PROXY: ${GIT_MIRROR_HTTP_PROXY:-}
+      HTTPS_PROXY: ${GIT_MIRROR_HTTPS_PROXY:-}
+    volumes:
+      - gha-git-mirror:/mirror
+volumes:
+  gha-git-mirror:
+    name: gha-git-mirror

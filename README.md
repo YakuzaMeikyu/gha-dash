@@ -174,6 +174,9 @@ directory and host networking; see
 [Containerized runners and Docker jobs](docs/AUTOSCALING.md#containerized-runners-and-docker-jobs)
 and
 [scale-pool.config.containerized-runner.example.json](scripts/scale-pool.config.containerized-runner.example.json).
+The same example uses the `runnerWorkdir`, `hostNetwork` and `gitMirror`
+options; the optional git-mirror service that fills the mirror volume is in
+[docker-compose.runner-cache.yml](docker-compose.runner-cache.yml).
 Copy the example config, fill in the runner image/environment for your pool,
 then start with the autoscaling override so the socket and config are mounted
 into the panel container:

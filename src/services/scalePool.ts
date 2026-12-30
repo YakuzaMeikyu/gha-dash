@@ -38,12 +38,23 @@ const DEFAULT_RUNNER_ENV: Record<string, string> = {
 const DEFAULT_OWN_LABEL_POOL = "gha-dash.pool";
 const DEFAULT_OWN_LABEL_REPO = "gha-dash.repo";
 const DEFAULT_OWN_LABEL_RUNNER = "gha-dash.runner";
+const DEFAULT_GIT_MIRROR_VOLUME = "gha-git-mirror";
+const DEFAULT_GIT_MIRROR_MOUNT_PATH = "/git-mirror";
+const DOCKER_JOBS_LABEL = "docker-jobs";
+const GIT_MIRROR_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const GIT_MIRROR_OPTION_KEYS = new Set(["repos", "volume", "mountPath"]);
 
 export interface ScalePoolInvocation {
   repo: string;
   pool: string;
   action: ScalePoolAction;
   target: number;
+}
+
+export interface GitMirrorConfig {
+  repos: string[];
+  volume?: string;
+  mountPath?: string;
 }
 
 export interface ScalePoolConfigOverrides {
@@ -57,6 +68,9 @@ export interface ScalePoolConfigOverrides {
   githubApiUrl?: string;
   githubServerUrl?: string;
   runnerGroupId?: number;
+  runnerWorkdir?: string;
+  hostNetwork?: boolean;
+  gitMirror?: GitMirrorConfig;
 }
 
 export interface ScalePoolConfigFile {
@@ -212,6 +226,69 @@ function parseStringArray(value: unknown, field: string): string[] {
   return labels;
 }
 
+function parseWorkdir(value: unknown, field: string): string {
+  const raw = requireString(value, field);
+  if (!raw.startsWith("/")) {
+    throw new Error(`${field} must be an absolute POSIX path`);
+  }
+  const trimmed = raw.replace(/\/+$/, "");
+  const segments = trimmed.split("/").slice(1);
+  if (
+    trimmed === "" ||
+    segments.length === 0 ||
+    segments.some(
+      (segment) => segment === "" || segment === "." || segment === "..",
+    ) ||
+    /\s/.test(trimmed) ||
+    trimmed.includes(":")
+  ) {
+    throw new Error(
+      `${field} must be an absolute POSIX path without whitespace, colons or relative segments`,
+    );
+  }
+  return trimmed;
+}
+
+function parseGitMirror(value: unknown, field: string): GitMirrorConfig {
+  if (!isRecord(value)) {
+    throw new Error(`${field} must be an object`);
+  }
+  for (const key of Object.keys(value)) {
+    if (!GIT_MIRROR_OPTION_KEYS.has(key)) {
+      throw new Error(`${field}.${key} is not a supported option`);
+    }
+  }
+  if (!("repos" in value)) {
+    throw new Error(`${field}.repos is required`);
+  }
+  const repos = parseStringArray(value.repos, `${field}.repos`);
+  if (repos.length === 0) {
+    throw new Error(`${field}.repos must list at least one owner/repo`);
+  }
+  for (const repo of repos) {
+    if (!GIT_MIRROR_REPO_PATTERN.test(repo)) {
+      throw new Error(`${field}.repos entries must use owner/repo`);
+    }
+    if (repo.toLowerCase().endsWith(".git")) {
+      throw new Error(`${field}.repos entries must not end with .git`);
+    }
+  }
+  const result: GitMirrorConfig = { repos };
+  if ("volume" in value) {
+    const volume = requireString(value.volume, `${field}.volume`);
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(volume)) {
+      throw new Error(
+        `${field}.volume must use letters, digits, dot, dash or underscore`,
+      );
+    }
+    result.volume = volume;
+  }
+  if ("mountPath" in value) {
+    result.mountPath = parseWorkdir(value.mountPath, `${field}.mountPath`);
+  }
+  return result;
+}
+
 const CONFIG_OPTION_KEYS = new Set([
   "runnerImage",
   "registration",
@@ -223,6 +300,9 @@ const CONFIG_OPTION_KEYS = new Set([
   "githubApiUrl",
   "githubServerUrl",
   "runnerGroupId",
+  "runnerWorkdir",
+  "hostNetwork",
+  "gitMirror",
 ]);
 
 function parseOverrides(raw: unknown, field: string): ScalePoolConfigOverrides {
@@ -295,6 +375,21 @@ function parseOverrides(raw: unknown, field: string): ScalePoolConfigOverrides {
       throw new Error(`${field}.runnerGroupId must be a positive integer`);
     }
     result.runnerGroupId = raw.runnerGroupId;
+  }
+  if ("runnerWorkdir" in raw) {
+    result.runnerWorkdir = parseWorkdir(
+      raw.runnerWorkdir,
+      `${field}.runnerWorkdir`,
+    );
+  }
+  if ("hostNetwork" in raw) {
+    if (typeof raw.hostNetwork !== "boolean") {
+      throw new Error(`${field}.hostNetwork must be a boolean`);
+    }
+    result.hostNetwork = raw.hostNetwork;
+  }
+  if ("gitMirror" in raw) {
+    result.gitMirror = parseGitMirror(raw.gitMirror, `${field}.gitMirror`);
   }
   return result;
 }
@@ -442,6 +537,80 @@ function withPoolLabel(labels: string[], pool: string): string[] {
   return result;
 }
 
+function withHostBinds(
+  hostConfig: Record<string, unknown>,
+  binds: string[],
+): Record<string, unknown> {
+  const raw = hostConfig.Binds;
+  let existing: string[];
+  if (raw === undefined) {
+    existing = [];
+  } else if (
+    Array.isArray(raw) &&
+    raw.every((entry): entry is string => typeof entry === "string")
+  ) {
+    existing = raw;
+  } else {
+    throw new Error(
+      "hostConfig.Binds must be an array of strings when runnerWorkdir or gitMirror is configured",
+    );
+  }
+  const next = [...existing];
+  for (const bind of binds) {
+    if (!next.includes(bind)) next.push(bind);
+  }
+  return { ...hostConfig, Binds: next };
+}
+
+function withHostNetwork(
+  hostConfig: Record<string, unknown>,
+): Record<string, unknown> {
+  const mode = hostConfig.NetworkMode;
+  if (mode !== undefined && mode !== "host") {
+    throw new Error(
+      "hostConfig.NetworkMode must be host when hostNetwork is true",
+    );
+  }
+  return { ...hostConfig, NetworkMode: "host" };
+}
+
+function withGitMirrorEnv(
+  runnerEnv: Record<string, string>,
+  gitMirror: GitMirrorConfig,
+  githubServerUrl: string,
+): Record<string, string> {
+  const mountPath = gitMirror.mountPath ?? DEFAULT_GIT_MIRROR_MOUNT_PATH;
+  let highestKey = -1;
+  for (const key of Object.keys(runnerEnv)) {
+    const match = key.match(/^GIT_CONFIG_KEY_(\d+)$/);
+    if (match) highestKey = Math.max(highestKey, Number(match[1]));
+  }
+  let existingCount = 0;
+  const rawCount = runnerEnv.GIT_CONFIG_COUNT;
+  if (rawCount !== undefined) {
+    if (!/^\d+$/.test(rawCount)) {
+      throw new Error(
+        "runnerEnv.GIT_CONFIG_COUNT must be a non-negative integer",
+      );
+    }
+    existingCount = Number(rawCount);
+  }
+  const start = Math.max(highestKey + 1, existingCount);
+  const next = { ...runnerEnv };
+  let index = start;
+  for (const repo of gitMirror.repos) {
+    const directory = `${mountPath}/${repo.replace("/", "__")}.git`;
+    const key = `url.file://${directory}.insteadOf`;
+    for (const suffix of ["", ".git"]) {
+      next[`GIT_CONFIG_KEY_${index}`] = key;
+      next[`GIT_CONFIG_VALUE_${index}`] = `${githubServerUrl}/${repo}${suffix}`;
+      index++;
+    }
+  }
+  next.GIT_CONFIG_COUNT = String(index);
+  return next;
+}
+
 export interface ResolveScalePoolSettingsInput {
   env: Record<string, string | undefined>;
   platform: NodeJS.Platform;
@@ -478,6 +647,23 @@ export function resolveScalePoolSettings(
     : undefined;
   const envHostConfigRaw = envJsonRecord(env, "GHA_DASH_RUNNER_HOST_CONFIG");
   const envHostConfig = envHostConfigRaw ? { ...envHostConfigRaw } : undefined;
+  const envRunnerWorkdirRaw = envValue(env, "GHA_DASH_RUNNER_WORKDIR");
+  const envRunnerWorkdir =
+    envRunnerWorkdirRaw === undefined
+      ? undefined
+      : parseWorkdir(envRunnerWorkdirRaw, "GHA_DASH_RUNNER_WORKDIR");
+  const envHostNetworkRaw = envValue(env, "GHA_DASH_HOST_NETWORK");
+  let envHostNetwork: boolean | undefined;
+  if (envHostNetworkRaw !== undefined) {
+    if (envHostNetworkRaw !== "true" && envHostNetworkRaw !== "false") {
+      throw new Error("GHA_DASH_HOST_NETWORK must be true or false");
+    }
+    envHostNetwork = envHostNetworkRaw === "true";
+  }
+  const envGitMirrorRaw = envJsonRecord(env, "GHA_DASH_GIT_MIRROR");
+  const envGitMirror = envGitMirrorRaw
+    ? parseGitMirror(envGitMirrorRaw, "GHA_DASH_GIT_MIRROR")
+    : undefined;
   const envSocket = envValue(env, "GHA_DASH_DOCKER_SOCKET");
   const envRegistration = envValue(env, "GHA_DASH_RUNNER_REGISTRATION");
   if (
@@ -508,20 +694,47 @@ export function resolveScalePoolSettings(
       "runnerNamePrefix must use letters, digits, dot, dash or underscore",
     );
   }
+  const runnerWorkdir = envRunnerWorkdir ?? merged.runnerWorkdir ?? undefined;
+  const hostNetwork = envHostNetwork ?? merged.hostNetwork ?? false;
+  const gitMirror = envGitMirror ?? merged.gitMirror ?? undefined;
   const poolLabels = withPoolLabel(envLabels ?? merged.labels ?? [], pool);
+  const featureLabels =
+    hostNetwork || runnerWorkdir
+      ? withPoolLabel(poolLabels, DOCKER_JOBS_LABEL)
+      : poolLabels;
   const labels = instanceId
-    ? withPoolLabel(poolLabels, runnerInstanceLabel(instanceId))
-    : poolLabels;
+    ? withPoolLabel(featureLabels, runnerInstanceLabel(instanceId))
+    : featureLabels;
   const baseRunnerEnv =
     poolOverrides.runnerEnv ?? file.defaults.runnerEnv ?? DEFAULT_RUNNER_ENV;
-  const runnerEnv = envRunnerEnv
+  let runnerEnv = envRunnerEnv
     ? { ...baseRunnerEnv, ...envRunnerEnv }
     : { ...baseRunnerEnv };
-  const hostConfig = {
+  let hostConfig: Record<string, unknown> = {
     ...(file.defaults.hostConfig ?? {}),
     ...(poolOverrides.hostConfig ?? {}),
     ...(envHostConfig ?? {}),
   };
+  if (runnerWorkdir) {
+    if (runnerEnv.RUNNER_WORKDIR === undefined) {
+      runnerEnv = {
+        ...runnerEnv,
+        RUNNER_WORKDIR: `${runnerWorkdir}/{{runnerName}}`,
+      };
+    }
+    hostConfig = withHostBinds(hostConfig, [
+      `${runnerWorkdir}:${runnerWorkdir}`,
+    ]);
+  }
+  if (hostNetwork) {
+    hostConfig = withHostNetwork(hostConfig);
+  }
+  if (gitMirror) {
+    const mountPath = gitMirror.mountPath ?? DEFAULT_GIT_MIRROR_MOUNT_PATH;
+    hostConfig = withHostBinds(hostConfig, [
+      `${gitMirror.volume ?? DEFAULT_GIT_MIRROR_VOLUME}:${mountPath}:ro`,
+    ]);
+  }
   const dockerSocket =
     envSocket ??
     merged.dockerSocket ??
@@ -539,6 +752,9 @@ export function resolveScalePoolSettings(
       "https://github.com",
     "githubServerUrl",
   );
+  if (gitMirror) {
+    runnerEnv = withGitMirrorEnv(runnerEnv, gitMirror, githubServerUrl);
+  }
   return {
     runnerImage,
     registration,

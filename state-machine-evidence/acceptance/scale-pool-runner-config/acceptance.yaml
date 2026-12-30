@@ -1,0 +1,454 @@
+schema_version: 1
+acceptance:
+  kind: feature
+  id: scale-pool-runner-config
+  title: "scale-pool runner 缓存与 Docker 作业配置（runnerWorkdir / hostNetwork / gitMirror）验收状态机"
+  ref: "3d1806e（基线 dcce1c3）"
+machines:
+  - id: config-parse
+    title: "配置解析：parseScalePoolConfigFile / parseOverrides 校验 runnerWorkdir、hostNetwork 与 gitMirror"
+    audience: "人类审阅者"
+    summary: "读取 scale-pool 配置 JSON，先校验旧字段与未知键，再依次校验 runnerWorkdir、hostNetwork、gitMirror，最后解析 pools；任何校验失败都抛错并以非零退出。"
+    direction: TB
+    initial: read-root
+    states:
+      - id: read-root
+        label: 读取配置对象
+        note: "parseScalePoolConfigFile(raw)：非对象报 must be a JSON object；拆出 pools，其余键以 config 为前缀交 parseOverrides"
+        tone: neutral
+      - id: validate-common
+        label: 校验旧字段与键
+        note: "未知键报 is not a supported option；runnerImage/registration/runnerNamePrefix/labels/runnerEnv/hostConfig/dockerSocket/githubApiUrl/githubServerUrl/runnerGroupId 校验失败即抛错"
+        tone: info
+      - id: validate-workdir
+        label: 校验 runnerWorkdir
+        note: "parseWorkdir：requireString 去空白，须以 / 开头，去尾斜杠后非空且拒绝空段、.、..、空白与冒号"
+        tone: info
+      - id: validate-network
+        label: 校验 hostNetwork
+        note: "必须是 boolean，否则报 .hostNetwork must be a boolean"
+        tone: info
+      - id: validate-mirror
+        label: 校验 gitMirror
+        note: "只允许 repos/volume/mountPath；repos 必填且非空、owner/repo、不得以 .git 结尾；volume 匹配 [A-Za-z0-9][A-Za-z0-9_.-]*；mountPath 同 parseWorkdir"
+        tone: info
+      - id: parse-pools
+        label: 解析 pools
+        note: "pools 必须是对象，键去空白非空；每个池以 config.pools.<label> 前缀复用 parseOverrides 校验"
+        tone: info
+      - id: parsed
+        label: 配置解析成功
+        note: "返回 { defaults, pools }；路径已去尾斜杠，repos 已去空白并按大小写不敏感去重"
+        tone: success
+      - id: rejected
+        label: 配置校验失败
+        note: "抛出 Error，scale-pool 打印 scale-pool: <message> 并 exitCode=1；不会进入设置解析或 Docker 请求"
+        tone: danger
+    transitions:
+      - from: read-root
+        to: rejected
+        event: 配置不是对象
+        guard: "raw 为数组、null 或标量"
+        action: "抛 Scale pool config must be a JSON object"
+      - from: read-root
+        to: validate-common
+        event: 配置对象已读入
+        guard: "raw 是 JSON 对象"
+        action: "拆出 pools，其余键交给 parseOverrides"
+      - from: validate-common
+        to: rejected
+        event: 旧字段或键非法
+        guard: "出现未知键，或 runnerImage/registration/labels/runnerEnv/hostConfig/github* 等旧字段校验失败"
+        action: "parseOverrides 抛错"
+      - from: validate-common
+        to: validate-workdir
+        event: 含 runnerWorkdir 且旧字段合法
+        guard: "runnerWorkdir 键存在"
+        action: "进入 parseWorkdir 校验"
+      - from: validate-common
+        to: validate-network
+        event: 无 runnerWorkdir 但含 hostNetwork
+        guard: "hostNetwork 键存在且旧字段合法"
+        action: "进入 hostNetwork 校验"
+      - from: validate-common
+        to: validate-mirror
+        event: 只含 gitMirror 且旧字段合法
+        guard: "runnerWorkdir 与 hostNetwork 均不存在，gitMirror 键存在"
+        action: "进入 gitMirror 校验"
+      - from: validate-common
+        to: parse-pools
+        event: 不含新字段
+        guard: "旧字段全部合法且三个新键都不存在"
+        action: "跳过新字段校验，解析 pools"
+      - from: validate-workdir
+        to: rejected
+        event: runnerWorkdir 非法
+        guard: "不是字符串、为空、非 / 开头、含空白或冒号、含 . 或 .. 段，或去尾斜杠后为空"
+        action: "抛 must be an absolute POSIX path 或 without whitespace, colons or relative segments"
+      - from: validate-workdir
+        to: validate-network
+        event: runnerWorkdir 合法
+        guard: "绝对 POSIX 路径校验通过"
+        action: "去尾斜杠后写入 result.runnerWorkdir，继续后续字段校验"
+      - from: validate-network
+        to: rejected
+        event: hostNetwork 非布尔
+        guard: "hostNetwork 不是 boolean"
+        action: "抛 .hostNetwork must be a boolean"
+      - from: validate-network
+        to: validate-mirror
+        event: hostNetwork 合法或未设置
+        guard: "boolean 或键不存在"
+        action: "写入 result.hostNetwork（若存在）"
+      - from: validate-mirror
+        to: rejected
+        event: gitMirror 非法
+        guard: "非对象、含未知键、缺 repos、repos 为空/非数组/非 owner/repo/以 .git 结尾、volume 非法或 mountPath 非法"
+        action: "抛 gitMirror 对应错误信息"
+      - from: validate-mirror
+        to: parse-pools
+        event: gitMirror 合法或未设置
+        guard: "校验通过或键不存在"
+        action: "写入去重后的 repos 与规范化的 volume/mountPath"
+      - from: parse-pools
+        to: rejected
+        event: pools 非法
+        guard: "pools 非对象、键去空白后为空，或任一池的 parseOverrides 校验失败"
+        action: "抛 config.pools... 对应错误"
+      - from: parse-pools
+        to: parsed
+        event: pools 合法或未设置
+        guard: "所有池解析成功"
+        action: "返回 { defaults, pools }"
+    notes:
+      - "配置来源为 parseScalePoolConfigFile 的 defaults 与 pools；未知选项、非法路径、非布尔、非法 gitMirror 都直接抛错。"
+      - "runnerWorkdir 与 gitMirror.mountPath 共用 parseWorkdir：绝对 POSIX 路径，去尾斜杠，拒绝空白、冒号、. 与 .. 段。"
+      - "repos 复用 parseStringArray：去空白、大小写不敏感去重，再按 owner/repo 校验并拒绝 .git 后缀。"
+      - "对应源码 src/services/scalePool.ts 与测试 src/services/__tests__/scalePool.test.ts 的配置校验用例；旧字段校验行为保持不变。"
+  - id: settings-derive
+    title: "设置派生：环境变量覆盖 → labels / runnerEnv / hostConfig → Binds / NetworkMode / GIT_CONFIG_*"
+    audience: "人类审阅者"
+    summary: "resolveScalePoolSettings 合并 defaults 与匹配池，按环境变量优先取值，计算 labels 与 hostConfig/runnerEnv 合并结果，再依次派生 workdir 绑定、host network 与 git mirror 的只读绑定和 GIT_CONFIG_*；冲突或非法输入抛错，未配置新字段时保持基线行为。"
+    direction: TB
+    initial: load-inputs
+    states:
+      - id: load-inputs
+        label: 读取环境与配置
+        note: "解析 GHA_DASH_RUNNER_WORKDIR、GHA_DASH_HOST_NETWORK、GHA_DASH_GIT_MIRROR（JSON 对象），其余 env 覆盖沿用既有逻辑"
+        tone: neutral
+      - id: env-invalid
+        label: 环境覆盖非法
+        note: "workdir 非绝对 POSIX；HOST_NETWORK 非 true/false；GIT_MIRROR 非 JSON 对象或 gitMirror 校验失败"
+        tone: warning
+      - id: merge-precedence
+        label: 计算功能开关
+        note: "runnerWorkdir = env ?? merged.runnerWorkdir；hostNetwork = env ?? merged.hostNetwork ?? false；gitMirror = env ?? merged.gitMirror"
+        tone: info
+      - id: labels
+        label: 汇总 labels
+        note: "envLabels ?? merged.labels 追加 pool 标签（大小写不敏感去重）；hostNetwork 或 runnerWorkdir 为真时再追加 docker-jobs；有 instanceId 时追加 gha-dash-instance-<id>"
+        tone: info
+      - id: runner-config-merge
+        label: 合并 runnerEnv 与 hostConfig
+        note: "baseRunnerEnv = pool.runnerEnv ?? defaults.runnerEnv ?? DEFAULT_RUNNER_ENV；env runnerEnv 覆盖；hostConfig = defaults + pool + env 浅合并"
+        tone: info
+      - id: check-workdir
+        label: 检查 runnerWorkdir
+        note: "有值时派生 RUNNER_WORKDIR 与 <dir>:<dir> 绑定；无值时保持原样"
+        tone: info
+      - id: workdir-applied
+        label: workdir 已派生
+        note: "RUNNER_WORKDIR 仅在未定义时设为 <dir>/{{runnerName}}（用户显式值保留）；Binds 追加 <dir>:<dir>（已存在不重复）"
+        tone: info
+      - id: check-network
+        label: 检查 hostNetwork
+        note: "true 时写入 NetworkMode=host 并要求未设置或已是 host；false 时不改 NetworkMode"
+        tone: info
+      - id: network-applied
+        label: host network 已派生
+        note: "hostConfig.NetworkMode = host；显式非 host 值在进入前已抛冲突"
+        tone: info
+      - id: check-mirror
+        label: 检查 gitMirror
+        note: "有值时追加 <volume>:<mountPath>:ro 只读绑定；无值时跳过"
+        tone: info
+      - id: mirror-applied
+        label: mirror 绑定已派生
+        note: "volume 默认 gha-git-mirror，mountPath 默认 /git-mirror；Binds 追加只读挂载（已存在不重复）"
+        tone: info
+      - id: mirror-env
+        label: 追加 GIT_CONFIG_*
+        note: "起始索引 = max(已有 GIT_CONFIG_KEY_n 最大 n + 1, GIT_CONFIG_COUNT)；每个 repo 写不带 .git 与带 .git 两条 insteadOf，目录为 owner__repo.git，目标取 githubServerUrl"
+        tone: info
+      - id: resolved
+        label: 设置解析成功
+        note: "返回 ScalePoolSettings；未配置新字段时无 docker-jobs、无新增 Binds、不改 NetworkMode、无 GIT_CONFIG 改动"
+        tone: success
+      - id: error
+        label: 解析失败
+        note: "抛出 Error，scale-pool 以 scale-pool: <message> 输出并 exitCode=1"
+        tone: danger
+    transitions:
+      - from: load-inputs
+        to: env-invalid
+        event: 环境变量覆盖非法
+        guard: "GHA_DASH_RUNNER_WORKDIR 非绝对 POSIX，或 GHA_DASH_HOST_NETWORK 非 true/false，或 GHA_DASH_GIT_MIRROR 非 JSON 对象/校验失败"
+        action: "抛错，不进入设置派生"
+      - from: load-inputs
+        to: merge-precedence
+        event: 环境变量合法或未设置
+        guard: "三个 env 覆盖均可解析；file 缺省时按空配置处理"
+        action: "取 defaults 与匹配池覆盖（findPoolOverrides 大小写不敏感）"
+      - from: env-invalid
+        to: error
+        event: 终止
+        guard: "环境覆盖解析已抛错"
+        action: "进程以非零退出，不发起 Docker/GitHub 请求"
+      - from: merge-precedence
+        to: labels
+        event: 开关取值完成
+        guard: "env 覆盖优先于池配置与 defaults，GHA_DASH_HOST_NETWORK=false 可显式关闭"
+        action: "计算 labels 与 runnerEnv/hostConfig 合并结果"
+      - from: labels
+        to: runner-config-merge
+        event: labels 已计算
+        guard: "pool 标签与实例标签按既有规则去重追加"
+        action: "进入 runnerEnv 与 hostConfig 合并"
+      - from: runner-config-merge
+        to: check-workdir
+        event: 基础环境与宿主配置就绪
+        guard: "pool.runnerEnv 优先于 defaults.runnerEnv；hostConfig 三层浅合并"
+        action: "按顺序派生 workdir、host network 与 git mirror"
+      - from: check-workdir
+        to: error
+        event: Binds 与 runnerWorkdir 冲突
+        guard: "runnerWorkdir 有值且 hostConfig.Binds 已定义但不是字符串数组"
+        action: "抛 hostConfig.Binds must be an array of strings when runnerWorkdir or gitMirror is configured"
+      - from: check-workdir
+        to: workdir-applied
+        event: runnerWorkdir 启用
+        guard: "runnerWorkdir 有值且 Binds 缺省或为字符串数组"
+        action: "派生 RUNNER_WORKDIR 并追加 <dir>:<dir> 绑定"
+      - from: check-workdir
+        to: check-network
+        event: 未配置 runnerWorkdir
+        guard: "runnerWorkdir 未设置"
+        action: "保持 runnerEnv 与 Binds 原样"
+      - from: workdir-applied
+        to: check-network
+        event: workdir 派生完成
+        guard: "绑定与 RUNNER_WORKDIR 已处理"
+        action: "继续检查 hostNetwork"
+      - from: check-network
+        to: error
+        event: NetworkMode 冲突
+        guard: "hostNetwork=true 且 hostConfig.NetworkMode 已设置为非 host"
+        action: "抛 hostConfig.NetworkMode must be host when hostNetwork is true"
+      - from: check-network
+        to: network-applied
+        event: hostNetwork 启用
+        guard: "hostNetwork=true 且 NetworkMode 未设置或已为 host"
+        action: "设置 hostConfig.NetworkMode = host"
+      - from: check-network
+        to: check-mirror
+        event: hostNetwork 关闭
+        guard: "hostNetwork=false 或未配置"
+        action: "不改 NetworkMode（显式 bridge 等保留）"
+      - from: network-applied
+        to: check-mirror
+        event: network 派生完成
+        guard: "NetworkMode 已为 host"
+        action: "继续检查 gitMirror"
+      - from: check-mirror
+        to: error
+        event: Binds 与 gitMirror 冲突
+        guard: "gitMirror 有值且 hostConfig.Binds 已定义但不是字符串数组"
+        action: "抛 hostConfig.Binds must be an array of strings when runnerWorkdir or gitMirror is configured"
+      - from: check-mirror
+        to: mirror-applied
+        event: gitMirror 启用
+        guard: "gitMirror 有值且 Binds 缺省或为字符串数组"
+        action: "追加 <volume>:<mountPath>:ro 绑定（使用默认值补齐缺省项）"
+      - from: check-mirror
+        to: resolved
+        event: 未配置 gitMirror
+        guard: "gitMirror 未设置"
+        action: "解析 dockerSocket / githubApiUrl / githubServerUrl 后返回设置"
+      - from: mirror-applied
+        to: mirror-env
+        event: mirror 绑定完成且 URL 已解析
+        guard: "dockerSocket、githubApiUrl、githubServerUrl 解析成功（GITHUB_SERVER_URL 可覆盖且去尾斜杠）"
+        action: "调用 withGitMirrorEnv 追加 GIT_CONFIG_*"
+      - from: mirror-env
+        to: error
+        event: GIT_CONFIG_COUNT 非法
+        guard: "runnerEnv.GIT_CONFIG_COUNT 已定义但不是非负整数字符串"
+        action: "抛 runnerEnv.GIT_CONFIG_COUNT must be a non-negative integer"
+      - from: mirror-env
+        to: resolved
+        event: GIT_CONFIG_* 追加完成
+        guard: "既有 GIT_CONFIG_KEY_n 与 GIT_CONFIG_COUNT 被保留，新条目从 max(最大 key 索引+1, COUNT) 开始"
+        action: "每条 repo 生成 url.file://<mountPath>/<owner>__<repo>.git.insteadOf 两条（含 .git 与不含 .git），更新 GIT_CONFIG_COUNT"
+    notes:
+      - "优先级：环境变量（GHA_DASH_RUNNER_WORKDIR / GHA_DASH_HOST_NETWORK / GHA_DASH_GIT_MIRROR）> 池配置 > defaults；GHA_DASH_HOST_NETWORK=false 可显式关闭配置里的 hostNetwork。"
+      - "docker-jobs label 仅在 hostNetwork 或 runnerWorkdir 为真时追加；未配置新字段时 labels、Binds、NetworkMode、runnerEnv 与基线一致。"
+      - "已有 GIT_CONFIG_KEY_n 与 GIT_CONFIG_COUNT 被保留：新条目从 max(最大 key 索引+1, COUNT) 起追加，但已有下标不会被覆盖。"
+      - "镜像目录使用 owner__repo.git 避免不同 owner 同名仓库冲突；重写目标取解析后的 githubServerUrl（GIT_CONFIG_VALUE 使用 <githubServerUrl>/<owner>/<repo> 与 .git 形式）。"
+      - "resolveScalePoolSettings 不修改输入对象；每次返回新的 labels、runnerEnv、hostConfig，供 reconcilePoolScale 使用。"
+  - id: container-request
+    title: "容器创建：模板 env 渲染 → labels / hostConfig 透传 → Docker create（404 拉镜像重试）→ start"
+    audience: "人类审阅者"
+    summary: "scale-up 循环为每个新 runner 生成名称，渲染 settings.runnerEnv 中的占位符，组装 labels 与 hostConfig 后调用 Docker create；镜像缺失时拉取后重试一次，start 失败则删除该容器并抛错。"
+    direction: TB
+    initial: need-check
+    states:
+      - id: need-check
+        label: 计算待建容器数
+        note: "清理未运行/无注册的池容器后 need = target - online；need ≤ 0 直接返回，runnerImage 为空抛错"
+        tone: neutral
+      - id: registration-check
+        label: 校验注册占位符
+        note: "token 模式要求 runnerEnv 含 {{token}}，jit 模式要求含 {{jitConfig}}；按需创建注册 token 或 jitConfig"
+        tone: info
+      - id: name-build
+        label: 生成 runner 名
+        note: "buildRunnerName(prefix, pool, nowMs, index, usedNames)；已存在 runner 与容器名参与去重，名称最长 64 字符"
+        tone: info
+      - id: render-env
+        label: 渲染 runnerEnv
+        note: "renderRunnerEnv 替换 {{repo}}/{{repoUrl}}/{{pool}}/{{runnerName}}/{{labels}}/{{token}}/{{jitConfig}}；GIT_CONFIG_* 与 RUNNER_WORKDIR 的 {{runnerName}} 一并渲染；未知占位符抛错"
+        tone: info
+      - id: build-request
+        label: 组装容器请求
+        note: "labels 固定为 gha-dash.pool / gha-dash.repo / gha-dash.runner；env 为渲染结果；hostConfig 透传 settings.hostConfig（含 Binds、NetworkMode）"
+        tone: info
+      - id: docker-create
+        label: 调用 Docker create
+        note: "POST /containers/create?name=...，请求体 Image / Env（KEY=value 行）/ Labels / HostConfig"
+        tone: info
+      - id: image-pull
+        label: 镜像缺失拉取后重试
+        note: "create 返回 404 → pullImage(fromImage, tag) → 用同一 body 再次 POST；拉取失败或重试仍非 201 则抛错"
+        tone: warning
+      - id: created
+        label: 容器已创建
+        note: "create 期望 201 且响应 Id 为字符串；否则抛错"
+        tone: info
+      - id: started
+        label: 容器已启动
+        note: "start 期望 204 或 304；runnerName 记入 result.started，继续循环或结束"
+        tone: info
+      - id: start-cleanup
+        label: 启动失败清理当前容器
+        note: "start 抛错后尝试 removeContainer；删除失败仅 console.error，原始错误继续抛出"
+        tone: warning
+      - id: done
+        label: 容器创建流程完成
+        note: "need 个容器全部启动，返回 result（含 started 名称）"
+        tone: success
+      - id: error
+        label: 创建流程失败
+        note: "抛出 Error，进程以非零退出；已成功启动的容器保留，仅启动失败的当前容器会被删除"
+        tone: danger
+    transitions:
+      - from: need-check
+        to: done
+        event: 无需扩容
+        guard: "need = target - online ≤ 0"
+        action: "直接返回 result，不创建容器"
+      - from: need-check
+        to: error
+        event: runnerImage 缺失
+        guard: "need > 0 且 settings.runnerImage 去空白后为空"
+        action: "抛 runnerImage is required to start runner containers"
+      - from: need-check
+        to: registration-check
+        event: 需要新建容器
+        guard: "need > 0 且 runnerImage 非空"
+        action: "校验 runnerEnv 注册占位符"
+      - from: registration-check
+        to: error
+        event: 注册占位符不匹配
+        guard: "token 模式不含 {{token}} 或 jit 模式不含 {{jitConfig}}"
+        action: "抛错，不创建容器"
+      - from: registration-check
+        to: name-build
+        event: 注册占位符匹配
+        guard: "模式与 runnerEnv 占位符一致"
+        action: "按需创建注册 token 或 jitConfig，进入创建循环"
+      - from: name-build
+        to: render-env
+        event: 生成下一个 runner 名
+        guard: "index 小于 need"
+        action: "把新名称加入 usedNames 并渲染该 runner 的环境"
+      - from: render-env
+        to: error
+        event: 未知占位符
+        guard: "runnerEnv 中出现 {{x}} 且 x 不在 repo/repoUrl/pool/runnerName/labels/token/jitConfig"
+        action: "抛 Unknown placeholder in runnerEnv.<key>"
+      - from: render-env
+        to: build-request
+        event: 环境渲染成功
+        guard: "全部占位符已知"
+        action: "以真实 runnerName 等值渲染 RUNNER_WORKDIR 与 GIT_CONFIG_* 等条目"
+      - from: build-request
+        to: docker-create
+        event: 请求组装完成
+        guard: "labels、env、hostConfig 已生成"
+        action: "调用 createContainer(name, image, env, labels, hostConfig)"
+      - from: docker-create
+        to: error
+        event: create 失败
+        guard: "状态码非 201/404，或响应不是含字符串 Id 的 JSON，或请求异常"
+        action: "抛错，不清理此前已创建或已启动的容器"
+      - from: docker-create
+        to: image-pull
+        event: 镜像不存在
+        guard: "create 返回 404"
+        action: "调用 pullImage 拉取镜像"
+      - from: docker-create
+        to: created
+        event: create 成功
+        guard: "返回 201 且 Id 为字符串"
+        action: "得到 containerId"
+      - from: image-pull
+        to: docker-create
+        event: 镜像拉取成功
+        guard: "pullImage 返回 200 且流中无 error"
+        action: "用相同 body 重试 create"
+      - from: image-pull
+        to: error
+        event: 镜像拉取失败
+        guard: "pull 非 200、流中出现 error 或请求异常"
+        action: "抛 Docker image pull <image> failed"
+      - from: created
+        to: started
+        event: start 成功
+        guard: "start 返回 204 或 304"
+        action: "result.started.push(runnerName)"
+      - from: created
+        to: start-cleanup
+        event: start 失败
+        guard: "start 非 204/304 或请求异常"
+        action: "尽力删除刚创建的容器"
+      - from: start-cleanup
+        to: error
+        event: 清理并抛错
+        guard: "removeContainer 成功或失败（失败仅记录 console.error）"
+        action: "抛出原始 start 错误"
+      - from: started
+        to: render-env
+        event: 还有待建容器
+        guard: "已启动数 < need"
+        action: "index 递增，生成下一个 runner 的名称与环境"
+      - from: started
+        to: done
+        event: 全部容器已启动
+        guard: "已启动数 = need"
+        action: "返回 result 结束 scale-up"
+    notes:
+      - "createContainer 把渲染后的 env 转成 KEY=value 行；模板中的 {{runnerName}} 在每次循环用真实名称替换，因此 RUNNER_WORKDIR 变为 <dir>/<runnerName>。"
+      - "settings.runnerEnv 与 settings.hostConfig 在 resolveScalePoolSettings 阶段已派生完成；创建阶段只透传，不重新计算 Binds、NetworkMode 或 GIT_CONFIG_*。"
+      - "labels 请求字段是 gha-dash.pool / gha-dash.repo / gha-dash.runner；带 docker-jobs 与实例标签的 runner 标签通过 {{labels}} 进入 env 的 RUNNER_LABELS。"
+      - "404 再拉取镜像后只重试一次 create；启动失败仅删除当前容器，已经启动的容器不回滚。"
+      - "对应 scripts/verify-autoscaling.mjs 中 fake Docker 对 RUNNER_WORKDIR、GIT_CONFIG_*、Binds 与 NetworkMode 的断言。"
