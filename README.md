@@ -12,7 +12,7 @@ This repository is a standalone, open-source fork of
 [photostructure/gha-dash](https://github.com/photostructure/gha-dash) (Apache-2.0)
 extended with run details, job logs, runner pools and local deployment options.
 
-**Prerequisites:** Node.js 22 or later, and either an authenticated
+**Prerequisites:** Node.js 26 or later, and either an authenticated
 [`gh` CLI](https://cli.github.com/) or a `GH_TOKEN` / `GITHUB_TOKEN` with the
 permissions listed below.
 
@@ -120,8 +120,8 @@ gha-dash caches aggressively to stay within GitHub's 5,000 requests/hour limit:
 ```bash
 git clone <your-fork-url>
 cd gha-dash
-# Dependency resolution requires npm 11.10 or later. Node 22 bundles npm 10.x,
-# so run `npm i -g npm@latest` there first.
+# Node 26 is required (see .nvmrc). Node 26 bundles npm 11.12 or later, which
+# enforces the min-release-age cooldown in .npmrc.
 npm run install:deps
 npm run dev       # starts Express (API on :3131) + Vite (UI on :5173)
 npm test          # vitest

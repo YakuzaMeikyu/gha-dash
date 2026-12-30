@@ -9,7 +9,7 @@ describe("npm version guard", () => {
   it("accepts the minimum supported npm version", () => {
     expect(
       assertSupportedNpmVersion(
-        "npm/" + minimumNpmVersion + " node/v24.19.0 linux x64",
+        "npm/" + minimumNpmVersion + " node/v26.13.1 linux x64",
       ),
     ).toBe(minimumNpmVersion);
   });
@@ -22,7 +22,7 @@ describe("npm version guard", () => {
 
   it("rejects npm versions that ignore min-release-age", () => {
     expect(() =>
-      assertSupportedNpmVersion("npm/11.9.9 node/v24.19.0 linux x64"),
+      assertSupportedNpmVersion("npm/11.9.9 node/v26.13.1 linux x64"),
     ).toThrow(/npm >= 11\.10\.0/);
   });
 

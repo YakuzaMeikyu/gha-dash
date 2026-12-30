@@ -11,24 +11,24 @@ Licensed under Apache 2.0.
 ## Quick Start
 
 ```bash
-npm run install:deps   # needs npm >= 11.10; see below
+npm run install:deps   # needs Node 26 (npm >= 11.10); see below
 npm run dev       # Express (tsx watch) + Vite dev server
 npm test          # vitest
 npm run build     # tsup (server) + vite (client) → dist/
 make preflight    # fmt + lint + build + test: run before a release
 ```
 
-Dependency **resolution** requires npm 11.10 or later, which is what enforces
-the `min-release-age` cooldown in `.npmrc`. Node 22 bundles npm 10.x, so run
-`npm i -g npm@latest` there first. Everything else — running, building,
-testing, and `npm ci` against the lockfile — works on any Node 22+ npm.
+Node 26 is the supported runtime (pinned in `.nvmrc`). Node 26 bundles npm
+11.12 or later, which enforces the `min-release-age` cooldown in `.npmrc`;
+dependency resolution requires npm 11.10 or later. Running, building,
+testing, and `npm ci` against the lockfile all run on Node 26.
 
 Dev: open `http://localhost:5173` (Vite proxies API to Express on :3131).
 Production: `node dist/cli.js` serves Vue SPA + API on :3131.
 
 ## Tech Stack
 
-- **Runtime**: Node.js 22+, TypeScript (strict, ESM — `"type": "module"`)
+- **Runtime**: Node.js 26+, TypeScript (strict, ESM — `"type": "module"`)
 - **Server**: Express 5, JSON API routes
 - **Frontend**: Vue 3 (Composition API, `<script setup>`), vue-router, Vite
 - **GitHub API**: @octokit/rest, auth via `gh auth token`
@@ -146,7 +146,8 @@ Config tests stub both `XDG_CONFIG_HOME` and `APPDATA` for cross-platform.
 
 See `docs/RELEASING.md` for the maintainer release procedure.
 
-- `build.yml` validates Node 22/24/26 on Ubuntu, macOS, and Windows, then
+- `build.yml` validates Node 26 on Ubuntu, macOS, and Windows, and the release
+  and publish jobs verify the pinned Node 26.15.1 / npm 11.21.3 toolchain before
   creates a signed release commit and tag after manual dispatch. The version
   bump comes from the `## [Unreleased (patch|minor|major)]` heading in
   `CHANGELOG.md`, which the release commit renames to `## [X.Y.Z] - date`.
