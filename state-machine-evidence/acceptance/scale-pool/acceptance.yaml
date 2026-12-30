@@ -1,0 +1,285 @@
+schema_version: 1
+acceptance:
+  kind: feature
+  id: scale-pool
+  title: "内置 Docker Socket 扩缩容脚本（bundled scale-pool）验收状态机"
+  ref: "5a29d1c（基线 3e21bb3）"
+machines:
+  - id: scale-reconcile
+    title: "scale-pool 调和流程：解析配置 → 读取 GitHub/Docker → 匹配容器 → hold / scale-up / scale-down / prune / 失败"
+    audience: "人类审阅者"
+    summary: "CLI 解析调用协议与配置后，reconcilePoolScale 读取池 runner 与本地容器并匹配，按 GHA_DASH_ACTION 执行 hold、scale-up、scale-down 或 prune，失败时以非零退出码结束。"
+    direction: TB
+    initial: invoke
+    states:
+      - id: invoke
+        label: 启动与校验
+        note: "解析 --config / GHA_DASH_SCALE_CONFIG、GHA_DASH_* 调用协议、配置与设置，要求 GH_TOKEN 或 GITHUB_TOKEN"
+        tone: neutral
+      - id: listing
+        label: 拉取远端与本地状态
+        note: "GitHub runners 分页（每页 100，最多 100 页）+ Docker GET /containers/json?all=1"
+        tone: info
+      - id: classified
+        label: 已匹配池成员
+        note: "按 pool 标签过滤 runner；按 gha-dash.pool/repo 标签或容器名认领容器，得到 runnerName"
+        tone: info
+      - id: hold
+        label: 保持现状
+        note: "action=hold：仅返回 online 计数，不写任何资源"
+        tone: info
+      - id: prune
+        label: 清理离线与残留
+        note: "移除未运行 / 无注册 / 离线 runner 的池容器，并删除池内离线 runner 注册"
+        tone: info
+      - id: scale-down
+        label: 缩容空闲容器
+        note: "仅移除有运行中本地容器的 idle runner，容器与注册同时删除"
+        tone: info
+      - id: scale-up
+        label: 扩容新增容器
+        note: "先移除未运行 / 无注册容器，再按 target-online 创建并启动 runner 容器"
+        tone: info
+      - id: done
+        label: 成功输出
+        note: "console.log(JSON.stringify(result))，exit code 0"
+        tone: success
+      - id: error
+        label: 失败退出
+        note: "stderr 输出 scale-pool: <message>，process.exitCode=1"
+        tone: danger
+    transitions:
+      - from: invoke
+        to: error
+        event: 参数 / 环境 / 配置无效
+        guard: "未知参数；GHA_DASH_REPO/POOL/ACTION/TARGET 非法；配置文件不可读或校验失败；DOCKER_HOST 非 unix:// 或 npipe://；未设置 GH_TOKEN / GITHUB_TOKEN"
+        action: "main().catch 打印错误并设置 exitCode=1；不发起 GitHub 或 Docker 请求"
+      - from: invoke
+        to: listing
+        event: 校验通过
+        guard: "invocation、settings 与 token 均解析成功"
+        action: "创建 GitHub / Docker 客户端后调用 reconcilePoolScale"
+      - from: listing
+        to: error
+        event: 列表拉取失败
+        guard: "listRunners 非 2xx、响应格式错误或 fetch 异常；listContainers 非 200、非法 JSON 或 socket 请求错误 / 50s 超时"
+        action: "抛出错误；尚无任何资源改动"
+      - from: listing
+        to: classified
+        event: 列表成功
+        guard: "两类列表均成功返回"
+        action: "poolRunners = runner.labels 含 pool（忽略大小写）；onlineRunners = status === online；按池标签或同名容器完成匹配"
+      - from: classified
+        to: error
+        event: 未知 action
+        guard: "action 不属于 hold / scale-up / scale-down / prune"
+        action: "抛出 Unsupported action"
+      - from: classified
+        to: hold
+        event: action=hold
+        guard: "GHA_DASH_ACTION=hold"
+        action: "返回 online、空 started/removed 与 prunedRunners=0，不修改资源"
+      - from: classified
+        to: prune
+        event: action=prune
+        guard: "GHA_DASH_ACTION=prune"
+        action: "进入池容器与离线 runner 清理"
+      - from: classified
+        to: scale-down
+        event: action=scale-down
+        guard: "GHA_DASH_ACTION=scale-down"
+        action: "先计算 removable 与 idle / 本地容器候选"
+      - from: classified
+        to: scale-up
+        event: action=scale-up
+        guard: "GHA_DASH_ACTION=scale-up"
+        action: "先移除未运行或没有池内注册的容器（记入 removed），再计算 need=target-online"
+      - from: hold
+        to: done
+        event: 返回结果
+        guard: "hold 分支已返回"
+        action: "输出 {action, target, online, started:[], removed:[], prunedRunners:0}，exit 0"
+      - from: prune
+        to: error
+        event: 清理过程中失败
+        guard: "removeContainer 非 204/404 或 deleteRunner 非 2xx（404 视为成功）"
+        action: "抛出错误并中断；此前完成的删除保留，CLI 不输出结果 JSON"
+      - from: prune
+        to: done
+        event: 清理完成
+        guard: "池容器与池 runner 两个循环均已执行"
+        action: "删除 !running / 无注册 / runner.status≠online 的容器，并删除池内所有 offline runner 注册；prunedRunners 计数"
+      - from: scale-down
+        to: done
+        event: 无需缩容
+        guard: "removable = online - target ≤ 0"
+        action: "直接返回空 removed，不做改动"
+      - from: scale-down
+        to: error
+        event: 空闲 runner 不足
+        guard: "idleRunners.length < removable"
+        action: "抛出 Cannot scale down: only N idle runner(s), need M；未做任何改动"
+      - from: scale-down
+        to: error
+        event: 本地容器不足
+        guard: "有运行中本地容器的 idle runner 数 < removable"
+        action: "抛出 only N have a running local container；未做任何改动"
+      - from: scale-down
+        to: done
+        event: 缩容完成
+        guard: "候选数 ≥ removable"
+        action: "按容器 created 降序（同值按 name 降序）取前 removable 个，逐个先 removeContainer 再 deleteRunner，直到满足目标"
+      - from: scale-down
+        to: error
+        event: 缩容写入失败
+        guard: "removeContainer / deleteRunner 抛错"
+        action: "中断并抛出；已删除的容器与注册保留，CLI 不输出结果 JSON"
+      - from: scale-up
+        to: error
+        event: stale 容器清理失败
+        guard: "前置移除阶段 removeContainer 抛错"
+        action: "中断并抛出；已移除的容器保留"
+      - from: scale-up
+        to: done
+        event: 无需扩容
+        guard: "need = target - online ≤ 0"
+        action: "返回前置清理后的 removed，不请求 token、不创建容器"
+      - from: scale-up
+        to: error
+        event: 镜像或注册占位符不匹配
+        guard: "runnerImage 为空；registration=token 但 runnerEnv 未使用 {{token}}；registration=jit 但 runnerEnv 未使用 {{jitConfig}}"
+        action: "在创建容器前抛出"
+      - from: scale-up
+        to: error
+        event: 注册凭据获取失败
+        guard: "createRegistrationToken 或 createJitConfig 非 2xx、响应缺 token / encoded_jit_config"
+        action: "抛出错误；尚未创建容器"
+      - from: scale-up
+        to: error
+        event: 容器创建或环境渲染失败
+        guard: "renderRunnerEnv 遇未知占位符；createContainer 返回非 404 失败、镜像拉取失败或重试后仍非 201"
+        action: "抛出错误；此前已启动的容器不回收"
+      - from: scale-up
+        to: error
+        event: 容器启动失败
+        guard: "startContainer 返回非 204/304 或请求失败"
+        action: "尝试删除该容器（删除失败仅写 stderr console.error），再抛出原始 start 错误；该 runner 不计入 started"
+      - from: scale-up
+        to: done
+        event: 扩容完成
+        guard: "need 次循环全部启动成功"
+        action: "result.started 记录每个新 runner 名；token 注册只请求一次，JIT 模式按 runner 逐个生成 JIT 配置"
+    notes:
+      - "一次调用只执行一个 action；hold 在任何写操作之前返回，online 计数来自池内 status=online 的 runner。"
+      - "容器认领规则：带 gha-dash.pool 标签时须大小写不敏感等于池标签，且带 gha-dash.repo 时须匹配 repo；无 gha-dash.pool 标签时仅当容器名等于池内 runner 名才被认领（adopt）。"
+      - "runner 池成员按 labels 含池标签（忽略大小写）筛选；prune 会删除池内所有 offline runner 注册，不限于本地容器。"
+      - "scale-down 在任何写操作前同时校验 idle runner 数与有运行中本地容器的候选数，任一不足即抛错且不留部分改动；候选按容器 created 降序取最新者，逐个先删容器再删注册。"
+      - "scale-up 先删 !running 或无池内注册的容器，再按 target-online 创建；token 模式只请求一次注册 token 并复用于全部新容器，JIT 模式按每个 runner 调 generate-jitconfig。"
+      - "失败时 stderr 输出 scale-pool: <message> 且退出码为 1，stdout 不输出部分结果 JSON；出错前已完成的容器删除或创建会保留，需由下一次 reconcile 收敛。"
+  - id: scale-up-container
+    title: "单个新 runner 容器创建生命周期：准备名称/环境 → create → 404 拉取镜像 → 重试一次 → start → 成功 / 清理失败"
+    audience: "人类审阅者"
+    summary: "scale-up 对每个缺额 runner 依次执行：生成唯一名、按 registration 取得并渲染环境、Docker create（缺镜像时 pull 后重试一次）、start；启动失败时尽力删除容器后上抛。"
+    direction: TB
+    initial: prepare
+    states:
+      - id: prepare
+        label: 准备名称与环境
+        note: "buildRunnerName 去重（≤64 字符）；jit 模式先 generate-jitconfig；renderRunnerEnv 替换占位符"
+        tone: neutral
+      - id: create
+        label: 创建容器
+        note: "POST /containers/create?name=<名>；201 返回 Id"
+        tone: info
+      - id: pull
+        label: 拉取镜像
+        note: "仅 create 返回 404 时：POST /images/create，按 fromImage/tag 拉取"
+        tone: warning
+      - id: recreate
+        label: 重试创建一次
+        note: "再次 POST /containers/create；只重试一次"
+        tone: warning
+      - id: start
+        label: 启动容器
+        note: "POST /containers/{id}/start；204 或 304 视为成功"
+        tone: info
+      - id: started
+        label: 启动成功
+        note: "runner 名进入 result.started，继续下一个缺额"
+        tone: success
+      - id: cleanup
+        label: 启动失败清理
+        note: "DELETE /containers/{id}?force=1，尽力删除刚创建的容器"
+        tone: warning
+      - id: failed
+        label: 创建失败
+        note: "抛出原始错误（清理失败仅 stderr 记录）；该 runner 不计入 started"
+        tone: danger
+    transitions:
+      - from: prepare
+        to: failed
+        event: 准备阶段失败
+        guard: "createJitConfig 非 2xx 或响应缺 encoded_jit_config；renderRunnerEnv 遇未知占位符"
+        action: "不调用 Docker，错误上抛；该 runner 未创建"
+      - from: prepare
+        to: create
+        event: 准备完成
+        guard: "唯一名生成、JIT 配置（若需要）与环境渲染成功"
+        action: "调用 createContainer：POST /containers/create?name=<encodeURIComponent(name)>，镜像、Env、Labels、HostConfig 一并提交"
+      - from: create
+        to: failed
+        event: 创建失败
+        guard: "HTTP 状态既非 201 也非 404，或 201 响应非法 JSON / 缺少 Id"
+        action: "expectStatus 抛 Docker container create failed with <status>；不拉取、不重试、不清理"
+      - from: create
+        to: pull
+        event: create 返回 404
+        guard: "镜像在本地不存在（404）"
+        action: "调用 pullImage：splitImageReference 拆分 fromImage/tag（保留 @ digest，缺 tag 默认 latest）"
+      - from: create
+        to: start
+        event: 创建成功
+        guard: "201 且响应含 Id"
+        action: "拿到 containerId 进入启动"
+      - from: pull
+        to: failed
+        event: 拉取失败
+        guard: "POST /images/create 非 200、JSON 行含 error 字段、请求错误或 55s 超时"
+        action: "抛出 Docker image pull <image> failed；容器未创建，不重试"
+      - from: pull
+        to: recreate
+        event: 拉取成功
+        guard: "200 且响应流中无 error"
+        action: "使用同一 body 与 name 再次 POST /containers/create"
+      - from: recreate
+        to: failed
+        event: 重试仍失败
+        guard: "expectStatus 非 201（包括仍为 404）或响应缺 Id"
+        action: "抛出错误；不再拉取或再次重试"
+      - from: recreate
+        to: start
+        event: 重试成功
+        guard: "201 且响应含 Id"
+        action: "拿到 containerId 进入启动"
+      - from: start
+        to: started
+        event: 启动成功
+        guard: "POST /containers/{id}/start 返回 204 或 304"
+        action: "result.started.push(runnerName)，结束该 runner 的流程"
+      - from: start
+        to: cleanup
+        event: 启动失败
+        guard: "start 返回非 204/304、请求失败或超时"
+        action: "进入清理，准备上抛原始错误"
+      - from: cleanup
+        to: failed
+        event: 清理后上抛原始错误
+        guard: "DELETE /containers/{id}?force=1 返回 204/404，或删除本身失败（仅 console.error 记录）"
+        action: "重新抛出 start 的原始错误；该 runner 不计入 started，已成功启动的其它容器保留"
+    notes:
+      - "runner 名由前缀、清洗后的池段与时间戳（36 进制）组成，≤64 字符；去重集合包含池内 runner 名与全部容器名（忽略大小写），冲突时尝试递增后缀。"
+      - "新容器带 gha-dash.pool / gha-dash.repo / gha-dash.runner 标签，后续 reconcile 依此认领容器。"
+      - "createContainer 只在 POST /containers/create 返回 404 时拉取镜像并重试一次；重试仍 404 直接失败，不会循环。"
+      - "启动失败后尽力 DELETE 容器且忽略删除错误（仅 stderr 记录），随后抛出原始 start 错误；该 runner 不进入 started，之前已启动的容器不会回滚。"
+      - "Docker 请求默认超时 50s、镜像拉取 55s；错误以 Docker <action> failed with <status>: <message> 或 Docker API ... failed 形式抛出。"
+      - "每个缺额 runner 独立经历此流程，reconcile 循环在 start 成功后以新 index 继续 buildRunnerName，直到创建数达到 target-online。"
