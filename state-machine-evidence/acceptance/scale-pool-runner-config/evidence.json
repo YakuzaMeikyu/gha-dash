@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "generator": {
+    "name": "state-machine-evidence",
+    "version": "0.3.0",
+    "png_scale": 2
+  },
+  "acceptance": {
+    "kind": "feature",
+    "id": "scale-pool-runner-config",
+    "title": "scale-pool runner 缓存与 Docker 作业配置（runnerWorkdir / hostNetwork / gitMirror）验收状态机",
+    "ref": "3d1806e（基线 dcce1c3）"
+  },
+  "source": {
+    "file": "acceptance.yaml",
+    "bytes": 23316,
+    "sha256": "cfd60741d1266fd62991bcde0e13daacf3572bd402211bb5f12b8681a53de2b7"
+  },
+  "machines": [
+    {
+      "id": "config-parse",
+      "title": "配置解析：parseScalePoolConfigFile / parseOverrides 校验 runnerWorkdir、hostNetwork 与 gitMirror",
+      "initial": "read-root",
+      "direction": "TB",
+      "terminal_states": ["parsed", "rejected"],
+      "state_count": 8,
+      "transition_count": 15,
+      "svg": {
+        "file": "config-parse.svg",
+        "bytes": 27832,
+        "sha256": "876d23557cc67798d19e04030d0bd7d49984dd8be9b663830abdf1cfc86f53c2",
+        "width": 1434,
+        "height": 2526
+      },
+      "png": {
+        "file": "config-parse.png",
+        "bytes": 930200,
+        "sha256": "381e8c45cefdad1832893daff2041ad6e559b79eba922725c584ff17bbec2da5",
+        "width": 2868,
+        "height": 5052
+      },
+      "audience": "人类审阅者",
+      "summary": "读取 scale-pool 配置 JSON，先校验旧字段与未知键，再依次校验 runnerWorkdir、hostNetwork、gitMirror，最后解析 pools；任何校验失败都抛错并以非零退出。"
+    },
+    {
+      "id": "settings-derive",
+      "title": "设置派生：环境变量覆盖 → labels / runnerEnv / hostConfig → Binds / NetworkMode / GIT_CONFIG_*",
+      "initial": "load-inputs",
+      "direction": "TB",
+      "terminal_states": ["resolved", "error"],
+      "state_count": 14,
+      "transition_count": 20,
+      "svg": {
+        "file": "settings-derive.svg",
+        "bytes": 41005,
+        "sha256": "5a934c0b644f7281e1473366c0086b828f87c45fe30bff5d020f881f1766ccad",
+        "width": 1395,
+        "height": 4342
+      },
+      "png": {
+        "file": "settings-derive.png",
+        "bytes": 1399351,
+        "sha256": "d3b1058071012ca2b624af9f7153f9507a7b4a051d2ade99b8828879ff9bdd03",
+        "width": 2790,
+        "height": 8684
+      },
+      "audience": "人类审阅者",
+      "summary": "resolveScalePoolSettings 合并 defaults 与匹配池，按环境变量优先取值，计算 labels 与 hostConfig/runnerEnv 合并结果，再依次派生 workdir 绑定、host network 与 git mirror 的只读绑定和 GIT_CONFIG_*；冲突或非法输入抛错，未配置新字段时保持基线行为。"
+    },
+    {
+      "id": "container-request",
+      "title": "容器创建：模板 env 渲染 → labels / hostConfig 透传 → Docker create（404 拉镜像重试）→ start",
+      "initial": "need-check",
+      "direction": "TB",
+      "terminal_states": ["done", "error"],
+      "state_count": 12,
+      "transition_count": 19,
+      "svg": {
+        "file": "container-request.svg",
+        "bytes": 33637,
+        "sha256": "41d5132647631e36f9e123d5cba031ec4f926050ff11a7058bbbf4ed17457b7a",
+        "width": 2363,
+        "height": 2282
+      },
+      "png": {
+        "file": "container-request.png",
+        "bytes": 1146410,
+        "sha256": "511136f1043191595bec74581fde5a6a05bdb9084ec0dc8a75d2371edd7373b1",
+        "width": 4726,
+        "height": 4564
+      },
+      "audience": "人类审阅者",
+      "summary": "scale-up 循环为每个新 runner 生成名称，渲染 settings.runnerEnv 中的占位符，组装 labels 与 hostConfig 后调用 Docker create；镜像缺失时拉取后重试一次，start 失败则删除该容器并抛错。"
+    }
+  ]
+}
