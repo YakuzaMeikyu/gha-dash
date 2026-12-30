@@ -1,0 +1,324 @@
+schema_version: 1
+acceptance:
+  kind: feature
+  id: runner-instance-isolation
+  title: "自动扩容跨机器共享 runner 计数隔离验收状态机"
+  ref: "5f5a798（基线 fa7fe37）"
+machines:
+  - id: panel-instance-autoscale
+    title: "面板自动扩容：机器实例 ID 解析 → 按实例 label 计数 → 计划 → scale command 环境与冷却重试"
+    audience: "人类审阅者"
+    summary: "面板读取或生成机器实例 ID，拉取 runner 与队列快照后按 gha-dash-instance-<id> 过滤容量，计划为 hold、scale-up、scale-down 或 prune，仅在可执行时运行 scale command；成功推进冷却，失败在下一周期重试。"
+    direction: TB
+    initial: startup
+    states:
+      - id: startup
+        label: 启动加载配置
+        note: "readConfig 读取 config.json 与 GHA_DASH_INSTANCE_ID 环境变量，校验 instanceId 是否合法"
+        tone: neutral
+      - id: id-ready
+        label: 实例 ID 就绪
+        note: "env 合法值优先覆盖；缺失或非法归空；initAppState 在为空时生成 8 位十六进制并写回配置"
+        tone: info
+      - id: reconcile
+        label: 调和周期开始
+        note: "定时器或配置更新触发 reconcileAutoscaling，同一时刻仅运行一个周期"
+        tone: info
+      - id: skipped
+        label: 跳过本周期
+        note: "autoscale 关闭或剩余 API 额度 ≤ rateLimitFloor，不拉取也不执行命令"
+        tone: warning
+      - id: snapshot
+        label: runner 与队列快照
+        note: "getRunners 读取缓存或拉取 runner 池，逐仓 fetchActiveJobsForRepo，错误写入 repoJobs"
+        tone: info
+      - id: scoped
+        label: 按实例过滤容量
+        note: "scopeRunnerPool 仅保留带 gha-dash-instance-<id> label 的 runner；id 为空时保留全部"
+        tone: info
+      - id: hold
+        label: 保持现状
+        note: "池禁用、runner/队列不可用、容量匹配、冷却/idleTimeout 未到或空闲不足时不执行命令"
+        tone: info
+      - id: scale-up
+        label: 扩容计划
+        note: "online < target 且无冷却，execute=true"
+        tone: success
+      - id: scale-down
+        label: 缩容计划
+        note: "online > target、空闲足够、idleTimeout 已到且无冷却，execute=true"
+        tone: info
+      - id: prune
+        label: 清理离线计划
+        note: "online == target、offline > 0、idleTimeout 已到且无冷却，execute=true"
+        tone: warning
+      - id: command
+        label: 执行 scale command
+        note: "buildScaleEnvironment 注入计数与实例变量，runScaleCommand 60s 超时、输出上限 64KiB"
+        tone: info
+      - id: cooldown
+        label: 冷却等待
+        note: "退出码 0：scale-up 冷却 60s，其余 15s，清空 overSince 与 lastError"
+        tone: success
+      - id: retry
+        label: 失败重试
+        note: "非 0 退出码、超时或输出超限：记录错误，不推进冷却，保留 overSince"
+        tone: danger
+    transitions:
+      - from: startup
+        to: id-ready
+        event: 配置加载完成
+        guard: "env 合法值覆盖配置；配置中 instanceId 缺失或非法归空"
+        action: "initAppState 在 instanceId 为空时 createInstanceId 并 writeConfig"
+      - from: id-ready
+        to: reconcile
+        event: 定时器或配置变更触发
+        guard: "autoscale.enabled 且至少一个池 enabled"
+        action: "syncAutoscalerSchedule 设置 intervalSeconds 定时器并立即进入调和"
+      - from: reconcile
+        to: skipped
+        event: 自动扩容关闭或额度不足
+        guard: "!config.enabled 或 rateLimit.remaining ≤ rateLimitFloor"
+        action: "状态置 error 并记录跳过原因"
+      - from: skipped
+        to: reconcile
+        event: 下一周期重试
+        action: "等待 intervalSeconds 定时器后重新进入调和"
+      - from: reconcile
+        to: snapshot
+        event: 开始拉取快照
+        action: "fetchRateLimit → getRunners(false) → 每个启用池仓库 fetchActiveJobsForRepo"
+      - from: snapshot
+        to: scoped
+        event: 快照就绪
+        guard: "runner 与 job 结果已返回；错误项作为 error 传入"
+        action: "按仓库匹配 runner 池并调用 scopeRunnerPool(pool, instanceId)"
+      - from: scoped
+        to: hold
+        event: 保持现状
+        guard: "池禁用 / runner 或队列不可用 / 容量达标且无需动作 / 空闲不足 / idleTimeout 或冷却未到"
+        action: "不执行 scale command，保存 overSince"
+      - from: scoped
+        to: scale-up
+        event: 需要扩容
+        guard: "online < target 且无冷却"
+        action: "plan.action=scale-up，execute=true"
+      - from: scoped
+        to: scale-down
+        event: 需要缩容
+        guard: "online > target、idle ≥ online-target、idleTimeout 已到且无冷却"
+        action: "plan.action=scale-down，execute=true"
+      - from: scoped
+        to: prune
+        event: 需要清理离线 runner
+        guard: "online == target、offline > 0、idleTimeout 已到且无冷却"
+        action: "plan.action=prune，execute=true"
+      - from: scale-up
+        to: command
+        event: 计划可执行
+        action: "buildScaleEnvironment 写入 GHA_DASH_ACTION/TARGET/各计数，instanceId 非空时追加 GHA_DASH_INSTANCE_ID 与 GHA_DASH_INSTANCE_LABEL"
+      - from: scale-down
+        to: command
+        event: 计划可执行
+        action: "buildScaleEnvironment 写入缩容目标与计数，instanceId 非空时追加实例变量"
+      - from: prune
+        to: command
+        event: 计划可执行
+        action: "buildScaleEnvironment 写入 prune 原因与计数，instanceId 非空时追加实例变量"
+      - from: command
+        to: cooldown
+        event: 命令成功
+        guard: "退出码 0、未超时且输出字节数未超限"
+        action: "记录 lastAction/lastTarget/lastCommandOk=true，设置 cooldownUntil 并清空 overSince 与 lastError"
+      - from: command
+        to: retry
+        event: 命令失败
+        guard: "退出码非 0、60s 超时或输出超过 64KiB"
+        action: "lastCommandOk=false，记录 Scale command timed out / exited with code 错误，overSince 保留"
+      - from: retry
+        to: reconcile
+        event: 下一周期再调和
+        action: "不推进冷却，按未变化容量重新规划"
+      - from: hold
+        to: reconcile
+        event: 下一周期再调和
+        action: "等待 intervalSeconds 后重新拉取快照"
+      - from: cooldown
+        to: reconcile
+        event: 冷却到期后的下一周期
+        action: "冷却期内计划返回 hold，到期后重新评估容量"
+    notes:
+      - "instanceId 为空是兼容分支：scopeRunnerPool 与 runnerBelongsToInstance 在 id 为空时不按实例过滤，历史配置仍统计全部 runner。"
+      - "scale command 仅在 instanceId 非空时注入 GHA_DASH_INSTANCE_ID 与 GHA_DASH_INSTANCE_LABEL。"
+      - "池禁用、runner 列表不可用或队列不可用时状态固定为 hold，不执行命令。"
+      - "命令成功才推进冷却；scale-up 冷却 60s，scale-down 与 prune 冷却 15s。"
+      - "失败（非 0 退出码、60s 超时或输出超过 64KiB）不推进冷却，下一周期重试。"
+      - "所有容量计数与 lastTarget 来自按实例过滤后的本机 runner 池。"
+  - id: scale-pool-isolation
+    title: "内置 scale-pool：实例 label 过滤 → 本地旧 runner 认领 → prune / scale-down / scale-up 隔离"
+    audience: "人类审阅者"
+    summary: "内置 scale-pool 读取 GitHub runners 与本地容器，按池标签匹配本地容器后把无实例 label 的旧 runner 追加本机 label 认领，再按实例过滤 own 集合，hold、prune、scale-down 与 scale-up 均不触碰其他机器的 runner 与容器。"
+    direction: TB
+    initial: invoke
+    states:
+      - id: invoke
+        label: 启动与调用协议
+        note: "解析 --config / GHA_DASH_SCALE_CONFIG、GHA_DASH_* 调用协议与 GHA_DASH_INSTANCE_ID，读取设置与 token"
+        tone: neutral
+      - id: prepare
+        label: 设置与客户端就绪
+        note: "resolveScalePoolSettings 合并 env 与 config.pools，labels 追加池名，instanceId 非空时追加本机实例 label"
+        tone: info
+      - id: listed
+        label: 远端与本地快照
+        note: "GitHub listRunners 分页每页 100、最多 100 页；Docker GET /containers/json?all=1"
+        tone: info
+      - id: matched
+        label: 池容器匹配
+        note: "按 gha-dash.pool/repo 标签或容器名认领容器，得到 runnerName"
+        tone: info
+      - id: adopted
+        label: 认领旧 runner
+        note: "本地匹配的无实例 label runner 调用 GitHub addLabels 追加 gha-dash-instance-<id>"
+        tone: info
+      - id: scoped
+        label: 按实例过滤 own 集合
+        note: "poolRunners 仅保留带本机 label 的 runner；本地容器排除其他机器实例 label"
+        tone: info
+      - id: hold
+        label: 保持现状
+        note: "action=hold 仅返回 online 计数，不删除任何资源"
+        tone: info
+      - id: prune
+        label: 清理分支
+        note: "删除未运行、无注册或离线 runner 的本机容器，并删除离线 own runner 注册"
+        tone: warning
+      - id: scale-down
+        label: 缩容分支
+        note: "仅处理有运行中本地容器的 idle own runner，按 created 新到旧删除"
+        tone: info
+      - id: scale-up
+        label: 扩容分支
+        note: "清理陈旧本机容器，按 target-online 缺口创建并启动带实例 label 的 runner 容器"
+        tone: success
+      - id: done
+        label: 成功输出
+        note: "console.log(JSON.stringify(result))，退出码 0"
+        tone: success
+      - id: failed
+        label: 失败退出
+        note: "stderr 输出 scale-pool: <message>，process.exitCode=1"
+        tone: danger
+    transitions:
+      - from: invoke
+        to: prepare
+        event: 调用协议与配置有效
+        guard: "GHA_DASH_REPO/POOL/ACTION/TARGET 合法；配置文件可读；GHA_DASH_INSTANCE_ID 合法或为空"
+        action: "解析 invocation 与 settings，labels 追加池名与环境中的实例 label"
+      - from: invoke
+        to: failed
+        event: 启动校验失败
+        guard: "参数非法、配置校验失败、DOCKER_HOST 非 unix:// 或 npipe://、缺少 GH_TOKEN / GITHUB_TOKEN"
+        action: "main().catch 输出错误并设置退出码 1，不发起 GitHub 或 Docker 请求"
+      - from: prepare
+        to: listed
+        event: 客户端创建完成
+        action: "createGitHubClient 与 createDockerClient 连接 Docker socket"
+      - from: prepare
+        to: failed
+        event: 设置解析失败
+        guard: "settings 校验失败（仓库/池标签、runnerNamePrefix、占位符、实例 ID 等）"
+        action: "抛出错误，由 main().catch 输出并退出 1"
+      - from: listed
+        to: matched
+        event: 快照读取成功
+        action: "按池标签过滤 allPoolRunners，按标签或容器名匹配本地池容器"
+      - from: listed
+        to: failed
+        event: GitHub 或 Docker 调用失败
+        guard: "listRunners 分页请求失败、listContainers 非 200 或响应 JSON 非法"
+        action: "抛出错误并退出 1"
+      - from: matched
+        to: adopted
+        event: 存在待认领的本地旧 runner
+        guard: "instanceId 非空，runner 属于本地池容器且 labels 不含任何 gha-dash-instance-*"
+        action: "github.addLabels 追加本机实例 label 并更新内存 labels"
+      - from: matched
+        to: scoped
+        event: 无需认领
+        guard: "instanceId 为空，或所有本地池 runner 已有实例 label"
+        action: "按 runnerBelongsToInstance 过滤 own runners 并重建本地容器白名单"
+      - from: adopted
+        to: scoped
+        event: 认领完成
+        action: "重新按 runnerBelongsToInstance 过滤 own runners 与本地容器"
+      - from: adopted
+        to: failed
+        event: 认领失败
+        guard: "addLabels 请求异常"
+        action: "抛出错误并退出 1，后续不执行缩扩容"
+      - from: scoped
+        to: hold
+        event: action=hold
+        guard: "GHA_DASH_ACTION=hold"
+        action: "返回 online 计数并打印 JSON"
+      - from: scoped
+        to: prune
+        event: action=prune
+        guard: "GHA_DASH_ACTION=prune"
+        action: "仅清理本机容器与离线 own runner"
+      - from: scoped
+        to: scale-down
+        event: action=scale-down
+        guard: "GHA_DASH_ACTION=scale-down"
+        action: "仅缩容本机 idle own runner"
+      - from: scoped
+        to: scale-up
+        event: action=scale-up
+        guard: "GHA_DASH_ACTION=scale-up"
+        action: "仅扩容本机缺口"
+      - from: scoped
+        to: failed
+        event: 未知 action
+        guard: "action 不在 scale-up / scale-down / prune / hold 内（调用方绕过 parse 时）"
+        action: "抛出 Unsupported action 并退出 1"
+      - from: hold
+        to: done
+        event: hold 完成
+        action: "不删除容器或 runner，输出结果 JSON"
+      - from: prune
+        to: done
+        event: 清理完成
+        action: "删除本机陈旧容器与离线 own runner，输出 prunedRunners"
+      - from: prune
+        to: failed
+        event: 清理调用失败
+        guard: "Docker removeContainer 或 GitHub deleteRunner 异常"
+        action: "抛出错误并退出 1"
+      - from: scale-down
+        to: done
+        event: 缩容完成或无需缩容
+        guard: "online ≤ target 时直接返回；否则 idle own runner 与运行中本地容器足够时按 created 新到旧删除"
+        action: "容器与对应 runner 同时删除，输出 removed 计数"
+      - from: scale-down
+        to: failed
+        event: 缩容不可执行
+        guard: "idle own runner 数少于 removable，或可删除的运行中本地容器数不足"
+        action: "抛出错误并退出 1，不删除任何资源"
+      - from: scale-up
+        to: done
+        event: 扩容完成或无需扩容
+        guard: "清理未运行或无注册的本机容器后 need ≤ 0 直接返回；否则 runnerImage、registration 占位符与运行状态校验通过"
+        action: "按缺口创建并启动容器，labels 含池名与本机实例 label；启动失败先删容器"
+      - from: scale-up
+        to: failed
+        event: 扩容校验或启动失败
+        guard: "runnerImage 缺失、占位符不匹配、容器 create 或 start 异常"
+        action: "抛出错误并退出 1，启动失败时清理已创建容器"
+    notes:
+      - "所有池 runner 与容器先按 gha-dash.pool / gha-dash.repo 标签或容器名匹配，再按实例 label 区分归属。"
+      - "无实例 label 的本地旧 runner 会被追加 gha-dash-instance-<id> 完成认领；已有其他实例 label 的 runner 不会被改动。"
+      - "instanceId 为空时不做实例过滤，保留旧的单机行为。"
+      - "新容器 runner labels 来自 settings.labels，已包含池名与实例 label，并以容器标签记录归属。"
+      - "其他机器的 runner 与容器不会被 scale-down 删除、不会被 prune 清理，也不计入 online。"
+      - "main 成功时打印 JSON 结果；任一步抛错由 catch 输出 scale-pool: 前缀并以退出码 1 结束。"

@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "generator": {
+    "name": "state-machine-evidence",
+    "version": "0.3.0",
+    "png_scale": 2
+  },
+  "acceptance": {
+    "kind": "feature",
+    "id": "runner-instance-isolation",
+    "title": "自动扩容跨机器共享 runner 计数隔离验收状态机",
+    "ref": "5f5a798（基线 fa7fe37）"
+  },
+  "source": {
+    "file": "acceptance.yaml",
+    "bytes": 15609,
+    "sha256": "e60272568af1f92f2674220f429568b92d1f2bac8062afc42aab52981cd67926"
+  },
+  "machines": [
+    {
+      "id": "panel-instance-autoscale",
+      "title": "面板自动扩容：机器实例 ID 解析 → 按实例 label 计数 → 计划 → scale command 环境与冷却重试",
+      "initial": "startup",
+      "direction": "TB",
+      "terminal_states": [],
+      "state_count": 13,
+      "transition_count": 18,
+      "svg": {
+        "file": "panel-instance-autoscale.svg",
+        "bytes": 33382,
+        "sha256": "53c73f8656dca0a4b573173a0a5391d015b0cf64b6ebed42e3b350f8773aadc3",
+        "width": 2125,
+        "height": 2242
+      },
+      "png": {
+        "file": "panel-instance-autoscale.png",
+        "bytes": 1017806,
+        "sha256": "f1828a243aeb4ba28b4328d54d9d4b4b598808536df137c18658c3de930b69ec",
+        "width": 4250,
+        "height": 4484
+      },
+      "audience": "人类审阅者",
+      "summary": "面板读取或生成机器实例 ID，拉取 runner 与队列快照后按 gha-dash-instance-<id> 过滤容量，计划为 hold、scale-up、scale-down 或 prune，仅在可执行时运行 scale command；成功推进冷却，失败在下一周期重试。"
+    },
+    {
+      "id": "scale-pool-isolation",
+      "title": "内置 scale-pool：实例 label 过滤 → 本地旧 runner 认领 → prune / scale-down / scale-up 隔离",
+      "initial": "invoke",
+      "direction": "TB",
+      "terminal_states": [
+        "done",
+        "failed"
+      ],
+      "state_count": 12,
+      "transition_count": 22,
+      "svg": {
+        "file": "scale-pool-isolation.svg",
+        "bytes": 38178,
+        "sha256": "42bc6d47b2c3a59c81ac6d0b550597612026762b490a4bd3f40121c6510d0396",
+        "width": 2492,
+        "height": 2851
+      },
+      "png": {
+        "file": "scale-pool-isolation.png",
+        "bytes": 1297928,
+        "sha256": "28496dd1c0f286526d325a92090f77fa2e7de70027dd7044923c30907f7ea7a0",
+        "width": 4984,
+        "height": 5702
+      },
+      "audience": "人类审阅者",
+      "summary": "内置 scale-pool 读取 GitHub runners 与本地容器，按池标签匹配本地容器后把无实例 label 的旧 runner 追加本机 label 认领，再按实例过滤 own 集合，hold、prune、scale-down 与 scale-up 均不触碰其他机器的 runner 与容器。"
+    }
+  ]
+}
