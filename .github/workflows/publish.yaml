@@ -121,13 +121,13 @@ jobs:
       - name: Install the release Node.js toolchain
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.19.0
+          node-version: 26.15.1
           package-manager-cache: false
 
       - name: Verify the release toolchain
         run: |
-          [[ "$(node --version)" == "v24.19.0" ]]
-          [[ "$(npm --version)" == "11.17.0" ]]
+          [[ "$(node --version)" == "v26.15.1" ]]
+          [[ "$(npm --version)" == "11.21.3" ]]
 
       - name: Install build dependencies
         run: npm ci --ignore-scripts
@@ -227,14 +227,14 @@ jobs:
       - name: Install the release Node.js toolchain
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.19.0
+          node-version: 26.15.1
           package-manager-cache: false
           registry-url: https://registry.npmjs.org
 
       - name: Verify the release toolchain
         run: |
-          [[ "$(node --version)" == "v24.19.0" ]]
-          [[ "$(npm --version)" == "11.17.0" ]]
+          [[ "$(node --version)" == "v26.15.1" ]]
+          [[ "$(npm --version)" == "11.21.3" ]]
 
       - name: Verify the release tag still matches
         env:

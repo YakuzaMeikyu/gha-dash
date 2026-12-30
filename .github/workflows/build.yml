@@ -24,7 +24,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        node-version: [22, 24, 26]
+        node-version: [26]
 
     steps:
       - name: Checkout the repository
@@ -43,7 +43,7 @@ jobs:
 
       - name: Verify old npm is rejected for dependency resolution
         env:
-          npm_config_user_agent: npm/11.9.9 node/v24.19.0 linux x64
+          npm_config_user_agent: npm/11.9.9 node/v26.13.1 linux x64
         run: |
           if node scripts/check-npm-version.mjs; then
             echo "::error::The dependency-resolution npm floor was not enforced"
@@ -161,13 +161,13 @@ jobs:
       - name: Install the release Node.js toolchain
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.19.0
+          node-version: 26.15.1
           package-manager-cache: false
 
       - name: Verify the release toolchain
         run: |
-          [[ "$(node --version)" == "v24.19.0" ]]
-          [[ "$(npm --version)" == "11.17.0" ]]
+          [[ "$(node --version)" == "v26.15.1" ]]
+          [[ "$(npm --version)" == "11.21.3" ]]
 
       - name: Set up SSH signing
         uses: photostructure/git-ssh-signing-action@abd2a642ab7d704f66193472b47c72375d85a0c1 # v2.0.1
