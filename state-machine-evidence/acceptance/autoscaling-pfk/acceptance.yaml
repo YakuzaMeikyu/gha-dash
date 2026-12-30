@@ -1,0 +1,365 @@
+schema_version: 1
+acceptance:
+  kind: feature
+  id: autoscaling-pfk
+  title: "Runner 池自动扩缩容控制面（含 PFK 接入）验收状态机"
+  ref: "ceb704f（基线 047fcd6）"
+machines:
+  - id: reconcile-policy
+    title: "每周期池策略决策：禁用 / 门禁 / 保持 / 扩缩容 / 冷却 / 清理 / 失败"
+    audience: "人类审阅者"
+    summary: "reconcile 每周期按 queued+running 计算 target 并比较在线数，决定执行 scale-up、scale-down、prune 或 hold。"
+    direction: TB
+    initial: disabled
+    states:
+      - id: disabled
+        label: 已禁用
+        note: "autoscale.enabled=false 或没有已启用池，定时器不运行"
+        tone: neutral
+      - id: blocked
+        label: 门禁跳过
+        note: "限流 ≤ floor 或 runner 列表 / 队列不可用，不执行 scaleCommand"
+        tone: warning
+      - id: hold
+        label: 保持现状
+        note: "池禁用、容量匹配目标、空闲不足或空闲超时未到"
+        tone: info
+      - id: scale-up
+        label: 扩容
+        note: "online < target 且不在冷却"
+        tone: info
+      - id: cooldown
+        label: 冷却等待
+        note: "命令成功后 60s（扩容）或 15s（缩容 / 清理）"
+        tone: warning
+      - id: scale-down
+        label: 缩容
+        note: "online > target、idle 足够且空闲超时已到"
+        tone: info
+      - id: prune
+        label: 清理离线
+        note: "online = target 且 offline > 0、空闲超时已到"
+        tone: info
+      - id: error
+        label: 命令或周期失败
+        note: "命令非零退出 / 超时 / 输出超限，或 reconcile 顶层异常"
+        tone: danger
+    transitions:
+      - from: disabled
+        to: disabled
+        event: 配置未启用或没有已启用池
+        guard: "autoscale.enabled=false 或 pools.every(!enabled)"
+        action: "syncAutoscalerSchedule 不设置定时器；不调用 GitHub 与 scaleCommand"
+      - from: disabled
+        to: blocked
+        event: 启用后 reconcile（含 /api/autoscaling/reconcile 手动触发）
+        guard: "rateLimit.remaining ≤ rateLimitFloor，或 runner 列表 / 队列拉取失败"
+        action: "写 status.error 与池 error，跳过 scaleCommand"
+      - from: disabled
+        to: hold
+        event: 启用后首次 reconcile
+        guard: "池禁用，或 online = target / 空闲不足 / 空闲超时未到"
+        action: "planPoolScale 返回 hold，记录 reason 与 overSince"
+      - from: disabled
+        to: scale-up
+        event: 启用后首次 reconcile
+        guard: "池 enabled、online < target 且冷却已过"
+        action: "runScaleCommand 传入 GHA_DASH_ACTION=scale-up"
+      - from: disabled
+        to: scale-down
+        event: 启用后首次 reconcile
+        guard: "池 enabled、online > target、idle ≥ online-target、空闲超时已到且冷却已过"
+        action: "runScaleCommand 传入 GHA_DASH_ACTION=scale-down"
+      - from: disabled
+        to: prune
+        event: 启用后首次 reconcile
+        guard: "池 enabled、online = target、offline > 0、空闲超时已到且冷却已过"
+        action: "runScaleCommand 传入 GHA_DASH_ACTION=prune"
+      - from: disabled
+        to: error
+        event: reconcile 顶层异常
+        guard: "getRunners 或 reconcile 其它未捕获异常"
+        action: "status.error=异常信息，pools 全部标为 Autoscaling failed"
+      - from: blocked
+        to: blocked
+        event: 下一次 reconcile
+        guard: "限流仍 ≤ floor 或 runner 列表 / 队列仍不可用"
+        action: "再次跳过 scaleCommand，并更新 checkedAt"
+      - from: blocked
+        to: hold
+        event: 输入恢复后的下一次 reconcile
+        guard: "池禁用或策略返回 hold（含冷却中）"
+        action: "更新池状态与 reason"
+      - from: blocked
+        to: scale-up
+        event: 输入恢复后的下一次 reconcile
+        guard: "online < target 且冷却已过"
+        action: "执行 scale-up"
+      - from: blocked
+        to: scale-down
+        event: 输入恢复后的下一次 reconcile
+        guard: "online > target、idle 足够、空闲超时已到且冷却已过"
+        action: "执行 scale-down"
+      - from: blocked
+        to: prune
+        event: 输入恢复后的下一次 reconcile
+        guard: "online = target、offline > 0、空闲超时已到且冷却已过"
+        action: "执行 prune"
+      - from: blocked
+        to: disabled
+        event: 配置被关闭
+        guard: "autoscale.enabled=false"
+        action: "stopAutoscaler，状态回到 disabled"
+      - from: hold
+        to: hold
+        event: 下一次 reconcile
+        guard: "策略仍返回 hold（容量匹配 / 池禁用 / 空闲不足 / 空闲超时未到）"
+        action: "runtime.overSince=plan.overSince，不调用 scaleCommand"
+      - from: hold
+        to: scale-up
+        event: 下一次 reconcile
+        guard: "需求出现且 online < target，冷却已过"
+        action: "执行 scale-up"
+      - from: hold
+        to: scale-down
+        event: 下一次 reconcile
+        guard: "需求下降且 idle ≥ online-target，空闲超时已到且冷却已过"
+        action: "执行 scale-down"
+      - from: hold
+        to: prune
+        event: 下一次 reconcile
+        guard: "online = target、offline > 0，空闲超时已到且冷却已过"
+        action: "执行 prune"
+      - from: hold
+        to: blocked
+        event: 下一次 reconcile
+        guard: "限流 ≤ floor 或 runner 列表 / 队列不可用"
+        action: "转入门禁跳过"
+      - from: hold
+        to: disabled
+        event: 配置被关闭
+        guard: "autoscale.enabled=false"
+        action: "停止定时器"
+      - from: hold
+        to: error
+        event: 下一次 reconcile 异常
+        guard: "reconcile 抛出未捕获异常"
+        action: "记录 status.error"
+      - from: scale-up
+        to: cooldown
+        event: scale 命令成功
+        guard: "ok=true（exitCode=0 且 timedOut=false）"
+        action: "cooldownUntil=now+60000ms；清空 overSince 与 lastError；lastCommandOk=true"
+      - from: scale-up
+        to: error
+        event: scale 命令失败
+        guard: "非零退出、超时、输出超限或 spawn 失败"
+        action: "error=Scale command exited with code N / Scale command timed out；不推进 cooldown"
+      - from: cooldown
+        to: cooldown
+        event: 下一次 reconcile
+        guard: "now < cooldownUntil"
+        action: "hold：Waiting for new runners to register / scale-down cooldown / prune cooldown"
+      - from: cooldown
+        to: scale-up
+        event: 冷却结束后的下一次 reconcile
+        guard: "online < target"
+        action: "再次执行 scale-up"
+      - from: cooldown
+        to: scale-down
+        event: 冷却结束后的下一次 reconcile
+        guard: "online > target、idle 足够且空闲超时已到"
+        action: "再次执行 scale-down"
+      - from: cooldown
+        to: prune
+        event: 冷却结束后的下一次 reconcile
+        guard: "online = target、offline > 0 且空闲超时已到"
+        action: "再次执行 prune"
+      - from: cooldown
+        to: hold
+        event: 冷却结束后的下一次 reconcile
+        guard: "池禁用，或策略返回 hold（容量匹配且无离线 / 空闲不足）"
+        action: "不再执行命令"
+      - from: cooldown
+        to: blocked
+        event: 下一次 reconcile
+        guard: "限流 ≤ floor 或 runner 列表 / 队列不可用"
+        action: "转入门禁跳过"
+      - from: cooldown
+        to: disabled
+        event: 配置被关闭
+        guard: "autoscale.enabled=false"
+        action: "停止定时器"
+      - from: scale-down
+        to: cooldown
+        event: scale 命令成功
+        guard: "ok=true（exitCode=0 且 timedOut=false）"
+        action: "cooldownUntil=now+15000ms；清空 overSince 与 lastError"
+      - from: scale-down
+        to: error
+        event: scale 命令失败
+        guard: "非零退出、超时、输出超限或 spawn 失败"
+        action: "记录 error；不推进 cooldown；overSince 重置为 null"
+      - from: prune
+        to: cooldown
+        event: scale 命令成功
+        guard: "ok=true（exitCode=0 且 timedOut=false）"
+        action: "cooldownUntil=now+15000ms；清空 overSince 与 lastError"
+      - from: prune
+        to: error
+        event: scale 命令失败
+        guard: "非零退出、超时、输出超限或 spawn 失败"
+        action: "记录 error；不推进 cooldown；overSince 重置为 null"
+      - from: error
+        to: scale-up
+        event: 下一次 reconcile 重试
+        guard: "上次失败未推进冷却，需求仍存在且 online < target"
+        action: "重新执行 scale-up"
+      - from: error
+        to: scale-down
+        event: 下一次 reconcile 重试
+        guard: "需求下降、空闲缩容条件满足（overSince 重置后需重新等待空闲超时）"
+        action: "重新执行 scale-down"
+      - from: error
+        to: prune
+        event: 下一次 reconcile 重试
+        guard: "online = target、offline > 0 且空闲超时已到"
+        action: "重新执行 prune"
+      - from: error
+        to: hold
+        event: 下一次 reconcile
+        guard: "需求消失或在线数回到目标"
+        action: "不再执行命令，仅更新 overSince；lastError 保留到下次命令成功"
+    notes:
+      - "target = min(max, max(min, queued + running))；queued / running 由 countPoolJobs 按池标签大小写不敏感统计。"
+      - "online = idle + busy，runner 数据来自 getRunners()（45s 缓存）；offline 单独统计。"
+      - "冷却中 scale-up 直接 hold；scale-down / prune 先检查 idleTimeout 再检查冷却。"
+      - "idleTimeoutSeconds > 0 时，缩容与清理需从 overSince 起等待满该时长；= 0 时立即执行。"
+      - "成功命令后 scale-up 冷却 60s、scale-down / prune 冷却 15s，并清空 overSince 与 lastError。"
+      - "runner 列表获取需要 admin repository access 的失败会 latch 5 分钟；期间 reconcile 记为 Runner list unavailable。"
+  - id: scale-command-lifecycle
+    title: "scale 命令生命周期：spawn → running → 成功 / 失败 / 超时 / 输出上限 → 冷却或错误重试"
+    audience: "人类审阅者"
+    summary: "runScaleCommand 启动 shell 子进程执行池的 scaleCommand，并把结果回写到 reconcile 的池状态。"
+    direction: TB
+    initial: idle
+    states:
+      - id: idle
+        label: 空闲
+        note: "等待 reconcile 判定 execute=true"
+        tone: neutral
+      - id: spawning
+        label: 启动子进程
+        note: "POSIX /bin/sh -c；Windows cmd.exe /d /s /c"
+        tone: info
+      - id: running
+        label: 运行中
+        note: "累计 stdout / stderr 字节，60s 超时定时器"
+        tone: info
+      - id: success
+        label: 成功
+        note: "exitCode = 0 且未超时"
+        tone: success
+      - id: failure
+        label: 失败
+        note: "非零退出、信号终止或 spawn 错误"
+        tone: danger
+      - id: timeout
+        label: 超时
+        note: "60s 到期，timedOut=true，进程组被 SIGKILL"
+        tone: danger
+      - id: output-limit
+        label: 输出超限
+        note: "累计输出 > 65536 字节，终止并丢弃输出"
+        tone: danger
+      - id: cooldown
+        label: 冷却中
+        note: "成功后的 60s / 15s 冷却，期间 reconcile hold"
+        tone: warning
+      - id: error
+        label: 错误已记录
+        note: "lastError 写入池状态，lastCommandOk=false"
+        tone: danger
+    transitions:
+      - from: idle
+        to: idle
+        event: 下一次 reconcile
+        guard: "plan 返回 hold、池禁用、门禁拦截或冷却中"
+        action: "不启动子进程"
+      - from: idle
+        to: spawning
+        event: reconcile 判定 execute=true
+        guard: "池 enabled、runner 与队列可用且策略返回需执行动作"
+        action: "spawn(shell, args, {detached, env: process.env + GHA_DASH_*})"
+      - from: spawning
+        to: running
+        event: 子进程已启动
+        guard: "child.pid 存在"
+        action: "监听 stdout / stderr data、close、error；启动 timeoutMs 定时器（默认 60000）"
+      - from: spawning
+        to: failure
+        event: 子进程启动失败
+        guard: "child 触发 error 或无法启动 shell"
+        action: "finish(null) → ok=false、exitCode=null、timedOut=false"
+      - from: running
+        to: success
+        event: close 事件
+        guard: "exitCode=0 且 timedOut=false"
+        action: "resolve {ok:true, exitCode:0, durationMs}"
+      - from: running
+        to: failure
+        event: close 事件
+        guard: "exitCode≠0 或被信号终止"
+        action: "resolve {ok:false, exitCode, timedOut:false}"
+      - from: running
+        to: timeout
+        event: timeoutMs 到期
+        guard: "默认 60s 且结果尚未 settle"
+        action: "timedOut=true；killChild()（POSIX 杀进程组，Windows taskkill /T /F）；finish(null)"
+      - from: running
+        to: output-limit
+        event: stdout / stderr data
+        guard: "outputBytes > maxOutputBytes（默认 65536）"
+        action: "killChild()；finish(null)；不向日志或 UI 输出命令内容"
+      - from: success
+        to: cooldown
+        event: reconcile 处理结果
+        guard: "result.ok=true"
+        action: "lastActionAt / lastAction / lastTarget 更新；cooldownUntil=now+(scale-up ? 60000 : 15000)；清空 overSince 与 lastError"
+      - from: cooldown
+        to: cooldown
+        event: 下一次 reconcile
+        guard: "now < cooldownUntil"
+        action: "planPoolScale 返回 hold，reason 说明等待注册或冷却"
+      - from: cooldown
+        to: idle
+        event: 下一次 reconcile
+        guard: "now ≥ cooldownUntil"
+        action: "重新 planPoolScale 决定下一动作"
+      - from: failure
+        to: error
+        event: reconcile 处理结果
+        guard: "result.ok=false 且 timedOut=false"
+        action: "lastAction 字段更新；lastCommandOk=false；lastError=Scale command exited with code N（null 显示 unknown）；不推进 cooldown"
+      - from: timeout
+        to: error
+        event: reconcile 处理结果
+        guard: "result.timedOut=true"
+        action: "lastAction 字段更新；lastCommandOk=false；lastError=Scale command timed out；不推进 cooldown"
+      - from: output-limit
+        to: error
+        event: reconcile 处理结果
+        guard: "exitCode=null 且 timedOut=false"
+        action: "lastAction 字段更新；lastCommandOk=false；lastError=Scale command exited with code unknown；不推进 cooldown"
+      - from: error
+        to: idle
+        event: 下一次 reconcile
+        guard: "需求仍存在或已消失，重新 plan"
+        action: "需求仍在则重试 runScaleCommand，否则 hold"
+    notes:
+      - "默认超时 60s、输出上限 65536 字节；stdout / stderr 内容不会写入 UI 或 API，避免泄露 token。"
+      - "超时或超出输出上限时会 killChild()：POSIX 对进程组发 SIGKILL，Windows 用 taskkill /T /F。"
+      - "成功后的冷却由 state.ts 应用：scale-up 60s（SCALE_UP_COOLDOWN_MS），scale-down / prune 15s（SCALE_DOWN_COOLDOWN_MS）。"
+      - "命令失败、超时或输出超限都不推进 cooldownUntil，下一次 reconcile 重新 plan 并重试。"
+      - "GHA_DASH_ACTION 仅取 scale-up、scale-down、prune；hold 不调用 scaleCommand。"
+      - "GHA_DASH_REPO / POOL / TARGET / QUEUED / RUNNING / IDLE / BUSY / OFFLINE / ONLINE / TOTAL / REASON 由 buildScaleEnvironment 传入。"

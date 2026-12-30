@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "generator": {
+    "name": "state-machine-evidence",
+    "version": "0.3.0",
+    "png_scale": 2
+  },
+  "acceptance": {
+    "kind": "feature",
+    "id": "autoscaling-pfk",
+    "title": "Runner 池自动扩缩容控制面（含 PFK 接入）验收状态机",
+    "ref": "ceb704f（基线 047fcd6）"
+  },
+  "source": {
+    "file": "acceptance.yaml",
+    "bytes": 15866,
+    "sha256": "3581ab1a0c38b6e9c1fc67a56506dbddfe8e582badc696159daceb193ebf5404"
+  },
+  "machines": [
+    {
+      "id": "reconcile-policy",
+      "title": "每周期池策略决策：禁用 / 门禁 / 保持 / 扩缩容 / 冷却 / 清理 / 失败",
+      "initial": "disabled",
+      "direction": "TB",
+      "terminal_states": [],
+      "state_count": 8,
+      "transition_count": 37,
+      "svg": {
+        "file": "reconcile-policy.svg",
+        "bytes": 48767,
+        "sha256": "6c1dcf7327ab0d127a4da19661ec7c81224e01e0dd3027ec0ca0c789bfa838a3",
+        "width": 3790,
+        "height": 1911
+      },
+      "png": {
+        "file": "reconcile-policy.png",
+        "bytes": 1477258,
+        "sha256": "b3ee49a9b583a1caea7d5ee71c0b614d958bc5caa6a077828ef975c9d59d149d",
+        "width": 7580,
+        "height": 3822
+      },
+      "audience": "人类审阅者",
+      "summary": "reconcile 每周期按 queued+running 计算 target 并比较在线数，决定执行 scale-up、scale-down、prune 或 hold。"
+    },
+    {
+      "id": "scale-command-lifecycle",
+      "title": "scale 命令生命周期：spawn → running → 成功 / 失败 / 超时 / 输出上限 → 冷却或错误重试",
+      "initial": "idle",
+      "direction": "TB",
+      "terminal_states": [],
+      "state_count": 9,
+      "transition_count": 15,
+      "svg": {
+        "file": "scale-command-lifecycle.svg",
+        "bytes": 27666,
+        "sha256": "f512b3a229c04601fe38cabd4570a6ad0aaed37c89fa6fe160b1baa704c300dc",
+        "width": 1705,
+        "height": 1856
+      },
+      "png": {
+        "file": "scale-command-lifecycle.png",
+        "bytes": 754197,
+        "sha256": "11885573e242589b5df638c3605fb03f5afcf4c0e6a8f4c823e21b5591a5e637",
+        "width": 3410,
+        "height": 3712
+      },
+      "audience": "人类审阅者",
+      "summary": "runScaleCommand 启动 shell 子进程执行池的 scaleCommand，并把结果回写到 reconcile 的池状态。"
+    }
+  ]
+}
