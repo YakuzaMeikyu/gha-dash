@@ -18,7 +18,7 @@ machines:
         tone: neutral
       - id: id-ready
         label: 实例 ID 就绪
-        note: "env 合法值优先覆盖；缺失或非法归空；initAppState 在为空时生成 8 位十六进制并写回配置"
+        note: "env 合法值覆盖保存值；env 非法则保留合法保存值；保存值缺失或非法时，initAppState 生成 8 位十六进制并写回配置"
         tone: info
       - id: reconcile
         label: 调和周期开始
@@ -299,7 +299,7 @@ machines:
         to: done
         event: 缩容完成或无需缩容
         guard: "online ≤ target 时直接返回；否则 idle own runner 与运行中本地容器足够时按 created 新到旧删除"
-        action: "容器与对应 runner 同时删除，输出 removed 计数"
+        action: "容器与对应 runner 同时删除，输出 removed 列表"
       - from: scale-down
         to: failed
         event: 缩容不可执行
