@@ -1,13 +1,76 @@
+export interface AutoscalePoolConfig {
+  repo: string;
+  label: string;
+  enabled: boolean;
+  min: number;
+  max: number;
+  idleTimeoutSeconds: number;
+  scaleCommand: string;
+}
+
+export interface AutoscaleConfig {
+  enabled: boolean;
+  intervalSeconds: number;
+  pools: AutoscalePoolConfig[];
+}
+
+export const defaultAutoscaleConfig: AutoscaleConfig = {
+  enabled: false,
+  intervalSeconds: 30,
+  pools: [],
+};
+
+export const AUTOSCALE_MIN_INTERVAL_SECONDS = 10;
+export const AUTOSCALE_MAX_INTERVAL_SECONDS = 3600;
+export const SCALE_UP_COOLDOWN_MS = 60_000;
+export const SCALE_DOWN_COOLDOWN_MS = 15_000;
+
+export type ScaleAction = "scale-up" | "scale-down" | "prune" | "hold";
+
+export interface AutoscalePoolStatus {
+  repo: string;
+  label: string;
+  enabled: boolean;
+  min: number;
+  max: number;
+  idleTimeoutSeconds: number;
+  target: number;
+  online: number;
+  idle: number;
+  busy: number;
+  offline: number;
+  total: number;
+  queued: number;
+  running: number;
+  action: ScaleAction;
+  reason: string;
+  error: string | null;
+  lastActionAt: string | null;
+  lastAction: ScaleAction | null;
+  lastTarget: number | null;
+  lastCommandOk: boolean | null;
+}
+
+export interface AutoscaleStatus {
+  enabled: boolean;
+  intervalSeconds: number;
+  running: boolean;
+  checkedAt: string | null;
+  error: string | null;
+  pools: AutoscalePoolStatus[];
+}
+
 export interface AppConfig {
-  repos: string[]; // "owner/repo" format; empty = show all
-  availableRepos: string[]; // full set discovered from GitHub
-  branches: Record<string, string>; // "owner/repo" → default branch name
-  hiddenWorkflows: string[]; // hide workflows whose name contains any of these (case-insensitive)
-  workflowDurations: Record<string, number[]>; // workflowPath → last N completed durations (ms)
-  refreshInterval: number; // seconds, default 300
-  rateLimitFloor: number; // stop refreshing below this many remaining calls
-  rateBudgetPct: number; // use at most this % of remaining rate limit per cycle
-  port: number; // default 3131
+  repos: string[];
+  availableRepos: string[];
+  branches: Record<string, string>;
+  hiddenWorkflows: string[];
+  workflowDurations: Record<string, number[]>;
+  refreshInterval: number;
+  rateLimitFloor: number;
+  rateBudgetPct: number;
+  port: number;
+  autoscale: AutoscaleConfig;
 }
 
 export const defaultConfig: AppConfig = {
@@ -20,6 +83,7 @@ export const defaultConfig: AppConfig = {
   rateLimitFloor: 500,
   rateBudgetPct: 50,
   port: 3131,
+  autoscale: defaultAutoscaleConfig,
 };
 
 export interface WorkflowRun {
@@ -27,19 +91,19 @@ export interface WorkflowRun {
   runNumber: number;
   workflowId: number;
   workflowName: string;
-  repo: string; // "owner/repo"
+  repo: string;
   status: RunStatus;
   conclusion: RunConclusion | null;
   branch: string;
   commitSha: string;
   commitMessage: string;
-  duration: number; // milliseconds
-  createdAt: string; // ISO 8601
+  duration: number;
+  createdAt: string;
   htmlUrl: string;
-  workflowPath: string; // e.g. ".github/workflows/ci.yml"
-  startedAt: string; // ISO 8601 — run_started_at ?? created_at
-  event: string; // push, pull_request, workflow_dispatch, ...
-  actor: string | null; // login of the user who triggered the run
+  workflowPath: string;
+  startedAt: string;
+  event: string;
+  actor: string | null;
 }
 
 export type RunStatus =
@@ -57,8 +121,8 @@ export type RunConclusion =
 
 export interface CacheEntry<T> {
   data: T;
-  fetchedAt: number; // Date.now()
-  error: string | null; // last refresh error, if any
+  fetchedAt: number;
+  error: string | null;
 }
 
 export interface DispatchInput {
@@ -67,7 +131,7 @@ export interface DispatchInput {
   description: string;
   required: boolean;
   default: string;
-  options: string[]; // for choice type
+  options: string[];
 }
 
 export interface WorkflowDispatchInfo {
@@ -83,7 +147,7 @@ export interface WorkflowJobStep {
   conclusion: RunConclusion | null;
   startedAt: string | null;
   completedAt: string | null;
-  duration: number | null; // milliseconds
+  duration: number | null;
 }
 
 export interface WorkflowJob {
@@ -94,7 +158,7 @@ export interface WorkflowJob {
   conclusion: RunConclusion | null;
   startedAt: string | null;
   completedAt: string | null;
-  duration: number | null; // milliseconds
+  duration: number | null;
   runnerName: string | null;
   runnerGroupName: string | null;
   labels: string[];
@@ -114,7 +178,7 @@ export interface RunnerInfo {
   id: number;
   name: string;
   os: string;
-  status: string; // online | offline
+  status: string;
   busy: boolean;
   ephemeral: boolean;
   version: string | null;
@@ -171,7 +235,6 @@ export const GENERIC_RUNNER_LABELS = new Set([
 
 export const DEFAULT_RUNNER_POOL = "default";
 
-/** Labels that identify a pool, dropping GitHub's built-in OS/arch labels. */
 export function poolLabels(labels: string[]): string[] {
   const custom = labels.filter(
     (label) => !GENERIC_RUNNER_LABELS.has(label.toLowerCase()),
@@ -179,10 +242,6 @@ export function poolLabels(labels: string[]): string[] {
   return custom.length > 0 ? custom : [DEFAULT_RUNNER_POOL];
 }
 
-/**
- * Group runners by their custom labels so each elastic runner pool (for
- * example `ci-checks`) shows its own capacity.
- */
 export function groupRunnersIntoPools(runners: RunnerInfo[]): {
   pools: RunnerPool[];
   summary: RunnersSummary;
@@ -245,7 +304,6 @@ export function groupRunnersIntoPools(runners: RunnerInfo[]): {
   return { pools, summary };
 }
 
-/** Effective status for display: merges status + conclusion */
 export function displayStatus(run: WorkflowRun): string {
   if (run.status === "completed" && run.conclusion) {
     return run.conclusion;
@@ -253,19 +311,12 @@ export function displayStatus(run: WorkflowRun): string {
   return run.status;
 }
 
-/** Readable label for a status token ("in_progress" → "Running") */
 export function formatStatusLabel(status: string): string {
   if (status === "in_progress") return "Running";
   const label = status.split("_").filter(Boolean).join(" ");
   return label ? label.charAt(0).toUpperCase() + label.slice(1) : "";
 }
 
-/**
- * Resolve an active run's status from the jobs GitHub reports for it. A run is
- * running only while at least one job is in progress; while every unfinished
- * job waits for a runner the run is queued. Completed runs and runs without
- * job statuses keep the status supplied by GitHub.
- */
 export function resolveRunStatus(
   current: RunStatus,
   jobStatuses: string[],
@@ -291,7 +342,6 @@ export function resolveRunStatus(
   return current;
 }
 
-/** Extract the numeric run id from a GitHub run HTML URL. */
 export function runIdFromHtmlUrl(htmlUrl: string | null | undefined): number {
   const match = /\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(htmlUrl ?? "");
   if (!match) return 0;
@@ -299,10 +349,6 @@ export function runIdFromHtmlUrl(htmlUrl: string | null | undefined): number {
   return Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
-/**
- * Fill fields added after a cache was written, so runs cached by an older
- * version still link to their local detail page and keep stable keys.
- */
 export function normalizeCachedRun(run: WorkflowRun): WorkflowRun {
   const raw = run as Partial<WorkflowRun>;
   const runId =
@@ -323,7 +369,6 @@ export function normalizeCachedRun(run: WorkflowRun): WorkflowRun {
   return { ...run, runId, runNumber, event, actor };
 }
 
-/** Format duration with smart unit selection */
 export function formatDuration(ms: number): string {
   const s = Math.floor(ms / 1000);
   const m = Math.floor(s / 60);
@@ -334,7 +379,6 @@ export function formatDuration(ms: number): string {
   return `${s}s`;
 }
 
-/** Format a date as relative time ("3m ago", "2h ago", "5d ago") */
 export function relativeTime(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime();
   const s = Math.floor(diff / 1000);

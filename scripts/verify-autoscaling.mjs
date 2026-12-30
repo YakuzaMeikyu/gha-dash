@@ -1,0 +1,293 @@
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const root = resolve(import.meta.dirname, "..");
+
+function listen(server) {
+  return new Promise((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", rejectListen);
+      resolveListen(server.address().port);
+    });
+  });
+}
+
+function freePort() {
+  return new Promise((resolvePort, rejectPort) => {
+    const probe = createServer();
+    probe.once("error", rejectPort);
+    probe.listen(0, "127.0.0.1", () => {
+      const port = probe.address().port;
+      probe.close(() => resolvePort(port));
+    });
+  });
+}
+
+function sleep(ms) {
+  return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+}
+
+async function waitFor(predicate, timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await predicate();
+    if (value) return value;
+    await sleep(100);
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+function makeFakeGitHub() {
+  const activeRun = {
+    id: 501,
+    run_number: 9,
+    workflow_id: 1,
+    name: "ci",
+    head_branch: "main",
+    head_sha: "0123456789abcdef",
+    status: "queued",
+    conclusion: null,
+    created_at: "2026-12-30T00:00:00Z",
+    updated_at: "2026-12-30T00:00:00Z",
+    run_started_at: null,
+    html_url: "https://github.com/demo/app/actions/runs/501",
+    display_title: "demo",
+    path: ".github/workflows/ci.yml",
+    event: "push",
+    actor: { login: "tester" },
+  };
+  const activeJob = {
+    id: 9001,
+    run_id: 501,
+    name: "checks",
+    status: "queued",
+    conclusion: null,
+    labels: ["self-hosted", "linux", "demo-ci"],
+    steps: [],
+    html_url: "https://github.com/demo/app/actions/runs/501/job/9001",
+  };
+  return createServer((request, response) => {
+    const url = new URL(request.url, "http://127.0.0.1");
+    const path = url.pathname;
+    let body = {};
+    if (path === "/user") body = { login: "tester" };
+    else if (path === "/user/orgs" || path === "/user/repos") body = [];
+    else if (path === "/rate_limit")
+      body = { rate: { limit: 5000, remaining: 4999 } };
+    else if (path === "/repos/demo/app")
+      body = {
+        default_branch: "main",
+        permissions: { push: true },
+        full_name: "demo/app",
+      };
+    else if (path === "/repos/demo/app/actions/workflows")
+      body = {
+        total_count: 1,
+        workflows: [{ id: 1, state: "active" }],
+      };
+    else if (path === "/repos/demo/app/actions/runs")
+      body = { total_count: 1, workflow_runs: [activeRun] };
+    else if (path === "/repos/demo/app/actions/runs/501/jobs")
+      body = { total_count: 1, jobs: [activeJob] };
+    else if (path === "/repos/demo/app/actions/runners")
+      body = { total_count: 0, runners: [] };
+    else {
+      response.statusCode = 404;
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ message: `unhandled ${path}` }));
+      return;
+    }
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify(body));
+  });
+}
+
+async function stopServer(child) {
+  if (child.exitCode !== null) return;
+  child.kill("SIGTERM");
+  const exited = await Promise.race([
+    new Promise((resolveExit) => child.once("exit", resolveExit)),
+    sleep(3_000).then(() => "timeout"),
+  ]);
+  if (exited === "timeout" && child.exitCode === null) {
+    child.kill("SIGKILL");
+  }
+}
+
+async function main() {
+  const tempDir = await mkdtemp(join(tmpdir(), "gha-dash-autoscale-verify-"));
+  const scaleOutput = join(tempDir, "scale-env.json");
+  const scaleScript = join(tempDir, "scale.mjs");
+  const configDir = join(tempDir, "config");
+  const fakeGitHub = makeFakeGitHub();
+  let server;
+  try {
+    await writeFile(
+      scaleScript,
+      "import { writeFileSync } from 'node:fs';\n" +
+        "writeFileSync(process.argv[2], JSON.stringify(process.env));\n",
+    );
+    await mkdir(configDir, { recursive: true });
+    const scaleCommand = `"${process.execPath}" "${scaleScript}" "${scaleOutput}"`;
+    await writeFile(
+      join(configDir, "config.json"),
+      JSON.stringify(
+        {
+          repos: ["demo/app"],
+          availableRepos: ["demo/app"],
+          branches: { "demo/app": "main" },
+          hiddenWorkflows: [],
+          workflowDurations: {},
+          refreshInterval: 3600,
+          rateLimitFloor: 500,
+          rateBudgetPct: 50,
+          port: 3131,
+          autoscale: {
+            enabled: true,
+            intervalSeconds: 10,
+            pools: [
+              {
+                repo: "demo/app",
+                label: "demo-ci",
+                enabled: true,
+                min: 0,
+                max: 2,
+                idleTimeoutSeconds: 60,
+                scaleCommand,
+              },
+            ],
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    const githubPort = await listen(fakeGitHub);
+    const serverPort = await freePort();
+    server = spawn(process.execPath, ["dist/cli.js", "--no-open"], {
+      cwd: root,
+      env: {
+        ...process.env,
+        GH_TOKEN: "test-token",
+        GITHUB_API_URL: `http://127.0.0.1:${githubPort}`,
+        GHA_DASH_CONFIG_DIR: configDir,
+        GHA_DASH_HOST: "127.0.0.1",
+        GHA_DASH_PORT: String(serverPort),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let serverLog = "";
+    server.stdout.on("data", (chunk) => {
+      serverLog += chunk.toString();
+    });
+    server.stderr.on("data", (chunk) => {
+      serverLog += chunk.toString();
+    });
+    const base = `http://127.0.0.1:${serverPort}`;
+    await waitFor(
+      async () => {
+        try {
+          const res = await fetch(`${base}/api/autoscaling`);
+          return res.ok;
+        } catch {
+          return false;
+        }
+      },
+      20_000,
+      "gha-dash server",
+    );
+    const scaledEnv = await waitFor(
+      async () => {
+        try {
+          const raw = await readFile(scaleOutput, "utf-8");
+          return JSON.parse(raw);
+        } catch {
+          return null;
+        }
+      },
+      20_000,
+      "automatic scale-up command",
+    );
+    const checks = [];
+    const check = (condition, message) => {
+      if (!condition) throw new Error(message);
+      checks.push(message);
+    };
+    check(
+      scaledEnv.GHA_DASH_ACTION === "scale-up",
+      "queued job triggers scale-up",
+    );
+    check(scaledEnv.GHA_DASH_TARGET === "1", "scale target is 1 runner");
+    check(
+      scaledEnv.GHA_DASH_REPO === "demo/app",
+      "repo is passed to scale command",
+    );
+    check(
+      scaledEnv.GHA_DASH_POOL === "demo-ci",
+      "pool label is passed to scale command",
+    );
+    check(scaledEnv.GHA_DASH_QUEUED === "1", "queued job count is reported");
+
+    const statusRes = await fetch(`${base}/api/autoscaling`);
+    const statusBody = await statusRes.json();
+    check(statusRes.status === 200, "GET /api/autoscaling returns 200");
+    check(
+      statusBody.status.pools[0].lastAction === "scale-up",
+      "status records the scale-up action",
+    );
+    check(
+      statusBody.status.pools[0].lastCommandOk === true,
+      "status records command success",
+    );
+    check(
+      statusBody.status.pools[0].target === 1,
+      "status reports target capacity",
+    );
+
+    const invalidRes = await fetch(`${base}/api/autoscaling`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: true, intervalSeconds: 5, pools: [] }),
+    });
+    check(invalidRes.status === 400, "invalid autoscaling config is rejected");
+
+    const reconcileRes = await fetch(`${base}/api/autoscaling/reconcile`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    const reconcileBody = await reconcileRes.json();
+    check(
+      reconcileRes.status === 200,
+      "POST /api/autoscaling/reconcile returns 200",
+    );
+    check(
+      reconcileBody.status.pools[0].action === "hold",
+      "reconcile holds during the registration cooldown",
+    );
+    console.log(
+      JSON.stringify({
+        ok: true,
+        checks,
+        serverPort,
+      }),
+    );
+  } catch (err) {
+    console.error(`autoscaling verification failed: ${err.message}`);
+    if (server && server.exitCode === null) await stopServer(server);
+    throw err;
+  } finally {
+    if (server) await stopServer(server);
+    await new Promise((resolveClose) => fakeGitHub.close(resolveClose));
+    await rm(tempDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

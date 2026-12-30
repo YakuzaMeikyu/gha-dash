@@ -3,13 +3,8 @@ import { parse as parseYaml } from "yaml";
 import type { DispatchInput, WorkflowDispatchInfo } from "../types.js";
 import { Cache } from "./cache.js";
 
-// Cache parsed workflow definitions for 5 minutes
 const dispatchCache = new Cache<WorkflowDispatchInfo | null>(300);
 
-/**
- * Fetch workflow YAML and parse dispatch inputs.
- * Returns null if the workflow doesn't support workflow_dispatch.
- */
 export async function getDispatchInfo(
   octokit: Octokit,
   owner: string,
@@ -44,16 +39,6 @@ async function fetchWorkflowYaml(
   return Buffer.from(data.content, "base64").toString();
 }
 
-/**
- * Parse a workflow YAML string and extract workflow_dispatch info.
- * Returns null if the workflow doesn't support workflow_dispatch.
- *
- * Handles all `on` syntax variants:
- *   on: workflow_dispatch
- *   on: [push, workflow_dispatch]
- *   on: { workflow_dispatch: {} }
- *   on: { workflow_dispatch: { inputs: { ... } } }
- */
 export function parseWorkflowDispatch(
   yamlContent: string,
   workflowId: number,
@@ -67,11 +52,10 @@ export function parseWorkflowDispatch(
   }
   if (!doc || typeof doc !== "object") return null;
 
-  const on = doc.on ?? doc.true; // YAML parser treats `on:` as boolean key `true`
+  const on = doc.on ?? doc.true;
 
   if (!on) return null;
 
-  // on: workflow_dispatch
   if (typeof on === "string") {
     if (on === "workflow_dispatch") {
       return { workflowId, workflowName, inputs: [] };
@@ -79,7 +63,6 @@ export function parseWorkflowDispatch(
     return null;
   }
 
-  // on: [push, workflow_dispatch]
   if (Array.isArray(on)) {
     if (on.includes("workflow_dispatch")) {
       return { workflowId, workflowName, inputs: [] };
@@ -87,13 +70,11 @@ export function parseWorkflowDispatch(
     return null;
   }
 
-  // on: { workflow_dispatch: ... }
   if (typeof on === "object" && on !== null) {
     const onObj = on as Record<string, unknown>;
     const wd = onObj.workflow_dispatch;
     if (wd === undefined) return null;
 
-    // on: { workflow_dispatch: null } or { workflow_dispatch: {} }
     if (
       !wd ||
       typeof wd !== "object" ||
@@ -102,7 +83,6 @@ export function parseWorkflowDispatch(
       return { workflowId, workflowName, inputs: [] };
     }
 
-    // on: { workflow_dispatch: { inputs: { ... } } }
     const inputs = parseInputs(
       (wd as Record<string, unknown>).inputs as Record<string, unknown>,
     );
@@ -131,9 +111,6 @@ function normalizeType(t: string | undefined): DispatchInput["type"] {
   return "string";
 }
 
-/**
- * Dispatch a workflow run.
- */
 export async function dispatchWorkflow(
   octokit: Octokit,
   owner: string,

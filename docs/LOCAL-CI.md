@@ -43,6 +43,15 @@ idle, busy and offline counts per pool, alongside the queued and running runs
 from the watched repositories. As the pool scales up or down, the pool cards
 and the queue tables change with the next refresh.
 
+The panel can also drive the pool capacity itself: configure an autoscaling
+policy per pool on the Runners page (**Edit policies**). Each reconcile counts
+queued and running jobs with matching labels, computes a target between `min`
+and `max`, and runs the pool's `scaleCommand` with the target and current
+counts in `GHA_DASH_*` environment variables. The command is responsible for
+starting/stopping runner containers (for example JIT or ephemeral runners);
+see [AUTOSCALING.md](AUTOSCALING.md) for the policy model, environment contract
+and examples.
+
 Because the panel reads standard GitHub runner registrations, it works with any
 pool implementation: warm containers, JIT ephemeral runners, scale sets, or
 manually started runners.
@@ -90,6 +99,9 @@ settings and cache persist in the `gha-dash-data` volume. See
 - `POST /api/jobs/:owner/:repo/:jobId/rerun`
 - `GET /api/jobs/:owner/:repo/:jobId/log` — `{ log, truncated, bytes }`
 - `GET /api/runners` — runner pools per watched repo; `?refresh=1` bypasses the 45s cache
+- `GET /api/autoscaling` — autoscaling config and last pool status
+- `PUT /api/autoscaling` — save autoscaling policies (JSON, same-origin)
+- `POST /api/autoscaling/reconcile` — run one reconcile immediately (JSON, same-origin)
 - `GET /api/events` — server-sent events emitted after background refreshes
 
 State-changing routes (`dispatch`, `rerun`, `cancel`) require
@@ -99,8 +111,9 @@ act on repositories selected in the panel.
 ## Limitations
 
 - Defaults to GitHub.com; set `GITHUB_API_URL` to point at a GitHub Enterprise Server REST endpoint. The UI links still use github.com URLs.
-- The panel shows runner pool state; starting or stopping pool containers is
-  left to the pool controller.
+- Autoscaling computes target capacity and invokes the configured scale
+  command; the command (not the panel) owns runner containers, images and
+  registration. GitHub still assigns queued jobs to online runners.
 - Job logs are truncated at 1 MiB in the panel; use the GitHub link on a job for
   the complete log.
 - The runner list requires repository admin access. The queue is derived from

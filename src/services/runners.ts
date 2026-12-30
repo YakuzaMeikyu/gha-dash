@@ -37,11 +37,6 @@ function emptySummary() {
   return { total: 0, idle: 0, busy: 0, offline: 0 };
 }
 
-/**
- * Fetch the self-hosted runners registered for a repository and group them by
- * pool label. Requires admin repository access; the error is reported per repo
- * so one inaccessible repository does not hide the others.
- */
 export async function fetchRepoRunners(
   octokit: Octokit,
   owner: string,

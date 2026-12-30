@@ -102,8 +102,6 @@ describe("refreshRepoActive", () => {
     state.workflowIds.set("owner/repo", new Set([100]));
     __setStateForTests(state);
 
-    // Only register the runs endpoint. msw is configured with
-    // onUnhandledRequest: "error", so any other endpoint hit fails the test.
     server.use(
       http.get("https://api.github.com/repos/owner/repo/actions/runs", () =>
         HttpResponse.json({
@@ -123,7 +121,7 @@ describe("refreshRepoActive", () => {
 
   it("uses cached workflow IDs to filter out deleted workflows", async () => {
     const state = makeState();
-    // workflow 100 is active, 999 is "deleted" (not in the set)
+
     state.workflowIds.set("owner/repo", new Set([100]));
     __setStateForTests(state);
 
@@ -145,7 +143,7 @@ describe("refreshRepoActive", () => {
 
   it("works without cached workflow IDs (no filter applied)", async () => {
     const state = makeState();
-    // workflowIds map is empty for this repo
+
     __setStateForTests(state);
 
     server.use(
@@ -160,7 +158,7 @@ describe("refreshRepoActive", () => {
     await refreshRepoActive("owner/repo");
 
     const entry = state.cache.get("owner/repo");
-    // No filter — both runs kept
+
     expect(entry?.data).toHaveLength(2);
   });
 
@@ -245,15 +243,11 @@ describe("refreshRepoActive", () => {
     await refreshRepoActive("owner/repo");
 
     const entry = state.cache.get("owner/repo");
-    expect(entry?.data).toEqual(existing); // stale data preserved
-    expect(entry?.error).toContain("rate limit"); // error noted
+    expect(entry?.data).toEqual(existing);
+    expect(entry?.error).toContain("rate limit");
   });
 
   it("uses the uncached runs client even when metadata has a runs ETag", async () => {
-    // Regression: conditional requests against the runs endpoint have been
-    // observed returning 304 while a run's status actually changed on the
-    // server, leaving the dashboard stuck on "queued" for the run's lifetime.
-    // Active-refresh must send a plain request and accept fresh data.
     const state = makeState();
     state.workflowIds.set("owner/repo", new Set([100]));
     __setStateForTests(state);
@@ -280,8 +274,6 @@ describe("refreshRepoActive", () => {
       ),
     );
 
-    // Prime the ETag cache with a stale entry for this URL — a conditional
-    // request would 304 here and return stale data.
     const key = EtagCache.keyFor({
       method: "GET",
       url: "/repos/{owner}/{repo}/actions/runs",
@@ -296,17 +288,16 @@ describe("refreshRepoActive", () => {
 
     await refreshRepoActive("owner/repo");
 
-    // The dedicated runs client sends no If-None-Match, and fresh data wins.
     expect(seenIfNoneMatch).toEqual([null]);
     const entry = state.cache.get("owner/repo");
     expect(entry?.data[0].status).toBe("in_progress");
-    // Run polling never reads from or writes to the metadata ETag cache.
+
     expect(state.etagCache.get(key)?.etag).toBe('"runs-v1"');
   });
 
   it("is a no-op when state is null", async () => {
     __setStateForTests(null);
-    // Should not throw, even with no handlers registered
+
     await expect(refreshRepoActive("owner/repo")).resolves.toBeUndefined();
   });
 });

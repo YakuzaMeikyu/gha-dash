@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   rerunWorkflow: vi.fn(),
   cancelWorkflowRun: vi.fn(),
   rerunJob: vi.fn(),
+  getAutoscaleStatus: vi.fn(),
+  reconcileAutoscaling: vi.fn(),
 }));
 
 const stateEvents = new EventEmitter();
@@ -31,6 +33,11 @@ vi.mock("../../state.js", () => ({
       rateLimitFloor: 500,
       rateBudgetPct: 50,
       port: 3131,
+      autoscale: {
+        enabled: false,
+        intervalSeconds: 30,
+        pools: [],
+      },
     },
     octokit,
     runsOctokit,
@@ -47,6 +54,9 @@ vi.mock("../../state.js", () => ({
     mocks.refreshAvailableRepos(...args),
   refreshRuns: (...args: unknown[]) => mocks.refreshRuns(...args),
   refreshRepo: (...args: unknown[]) => mocks.refreshRepo(...args),
+  getAutoscaleStatus: (...args: unknown[]) => mocks.getAutoscaleStatus(...args),
+  reconcileAutoscaling: (...args: unknown[]) =>
+    mocks.reconcileAutoscaling(...args),
 }));
 
 vi.mock("../runDetail.js", () => ({
@@ -249,5 +259,116 @@ describe("run detail and runner routes", () => {
     const res = await request(app).get("/api/runners?refresh=1");
     expect(res.status).toBe(200);
     expect(mocks.getRunners).toHaveBeenLastCalledWith(true);
+  });
+
+  it("GET /api/autoscaling returns config and status", async () => {
+    const status = {
+      enabled: false,
+      intervalSeconds: 30,
+      running: false,
+      checkedAt: null,
+      error: "Autoscaling is disabled",
+      pools: [],
+    };
+    mocks.getAutoscaleStatus.mockReturnValue(status);
+    const res = await request(app).get("/api/autoscaling");
+    expect(res.status).toBe(200);
+    expect(res.body.config).toEqual({
+      enabled: false,
+      intervalSeconds: 30,
+      pools: [],
+    });
+    expect(res.body.status).toEqual(status);
+  });
+
+  it("PUT /api/autoscaling validates and saves policies", async () => {
+    const config = {
+      enabled: true,
+      intervalSeconds: 30,
+      pools: [
+        {
+          repo: "owner/repo",
+          label: "ci-checks",
+          enabled: true,
+          min: 0,
+          max: 2,
+          idleTimeoutSeconds: 60,
+          scaleCommand: "node scale.mjs",
+        },
+      ],
+    };
+    mocks.updateConfig.mockResolvedValue(undefined);
+    mocks.getAutoscaleStatus.mockReturnValue({
+      enabled: true,
+      intervalSeconds: 30,
+      running: false,
+      checkedAt: null,
+      error: null,
+      pools: [],
+    });
+    const res = await request(app).put("/api/autoscaling").send(config);
+    expect(res.status).toBe(200);
+    expect(mocks.updateConfig).toHaveBeenCalledWith({ autoscale: config });
+    expect(res.body.config).toEqual(config);
+  });
+
+  it("PUT /api/autoscaling rejects invalid or unwatched pools", async () => {
+    const invalid = await request(app)
+      .put("/api/autoscaling")
+      .send({ enabled: true, intervalSeconds: 5, pools: [] });
+    expect(invalid.status).toBe(400);
+    expect(mocks.updateConfig).not.toHaveBeenCalled();
+
+    const unwatched = await request(app)
+      .put("/api/autoscaling")
+      .send({
+        enabled: true,
+        intervalSeconds: 30,
+        pools: [
+          {
+            repo: "owner/other",
+            label: "ci-checks",
+            enabled: true,
+            min: 0,
+            max: 1,
+            idleTimeoutSeconds: 60,
+            scaleCommand: "node scale.mjs",
+          },
+        ],
+      });
+    expect(unwatched.status).toBe(400);
+    expect(unwatched.body.error).toContain("not watched");
+    expect(mocks.updateConfig).not.toHaveBeenCalled();
+  });
+
+  it("PUT /api/autoscaling requires JSON and same origin", async () => {
+    const plain = await request(app)
+      .put("/api/autoscaling")
+      .set("Content-Type", "text/plain")
+      .send("{}");
+    expect(plain.status).toBe(415);
+
+    const crossOrigin = await request(app)
+      .put("/api/autoscaling")
+      .set("Origin", "http://evil.example")
+      .send({ enabled: false, intervalSeconds: 30, pools: [] });
+    expect(crossOrigin.status).toBe(403);
+    expect(mocks.updateConfig).not.toHaveBeenCalled();
+  });
+
+  it("POST /api/autoscaling/reconcile triggers a cycle", async () => {
+    const status = {
+      enabled: true,
+      intervalSeconds: 30,
+      running: false,
+      checkedAt: "2026-12-30T01:00:00Z",
+      error: null,
+      pools: [],
+    };
+    mocks.reconcileAutoscaling.mockResolvedValue(status);
+    const res = await request(app).post("/api/autoscaling/reconcile").send({});
+    expect(res.status).toBe(200);
+    expect(res.body.status).toEqual(status);
+    expect(mocks.reconcileAutoscaling).toHaveBeenCalledOnce();
   });
 });

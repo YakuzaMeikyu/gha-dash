@@ -5,11 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultConfig } from "../../types.js";
 import { getListenHost, readConfig, writeConfig } from "../config.js";
 
-// Use a temp dir for config during tests
 const testDir = join(tmpdir(), `gha-dash-test-${process.pid}`);
 
 beforeEach(() => {
-  // Stub both so it works on Windows (APPDATA) and Unix (XDG_CONFIG_HOME)
   vi.stubEnv("XDG_CONFIG_HOME", testDir);
   vi.stubEnv("APPDATA", testDir);
 });

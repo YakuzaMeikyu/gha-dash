@@ -216,10 +216,9 @@ describe("fetchWorkflowRuns", () => {
         return HttpResponse.json({
           total_count: 3,
           workflow_runs: [
-            // Two runs for same workflow — only newest should be kept
             makeRun(3, 100, "main", now),
             makeRun(2, 100, "feature", oneHourAgo),
-            // Different workflow — should be kept
+
             makeRun(1, 200, "main", oneHourAgo),
           ],
         });
@@ -230,7 +229,7 @@ describe("fetchWorkflowRuns", () => {
 
     expect(runs).toHaveLength(2);
     expect(runs.map((r) => r.workflowId).sort()).toEqual([100, 200]);
-    // Workflow 100: latest run is on main (run 3)
+
     expect(runs.find((r) => r.workflowId === 100)?.branch).toBe("main");
   });
 
@@ -241,13 +240,13 @@ describe("fetchWorkflowRuns", () => {
           total_count: 2,
           workflow_runs: [
             makeRun(2, 100, "main", now),
-            makeRun(1, 999, "main", oneHourAgo), // deleted workflow
+            makeRun(1, 999, "main", oneHourAgo),
           ],
         });
       }),
     );
 
-    const activeIds = new Set([100]); // 999 is deleted
+    const activeIds = new Set([100]);
     const runs = await fetchWorkflowRuns(
       makeOctokit(),
       "owner",
@@ -274,7 +273,6 @@ describe("fetchWorkflowRuns", () => {
 
     const runs = await fetchWorkflowRuns(makeOctokit(), "owner", "repo");
 
-    // Both kept — different workflow_ids, each is the latest for its workflow
     expect(runs).toHaveLength(2);
   });
 
@@ -292,8 +290,8 @@ describe("fetchWorkflowRuns", () => {
               status: "queued",
               conclusion: null,
             }),
-            makeRun(2, 100, "main", twoDaysAgo), // completed — kept (latest)
-            makeRun(1, 100, "main", tenDaysAgo), // completed — dropped (already have one)
+            makeRun(2, 100, "main", twoDaysAgo),
+            makeRun(1, 100, "main", tenDaysAgo),
           ],
         });
       }),
@@ -319,7 +317,7 @@ describe("fetchWorkflowRuns", () => {
               status: "pending",
               conclusion: null,
             }),
-            makeRun(1, 100, "main", oneHourAgo), // completed
+            makeRun(1, 100, "main", oneHourAgo),
           ],
         });
       }),
@@ -574,9 +572,9 @@ describe("fetchWorkflowRuns", () => {
               status: "waiting",
               conclusion: null,
             }),
-            makeRun(3, 100, "main", oneHourAgo), // completed — kept (latest for wf 100)
-            makeRun(2, 200, "main", oneHourAgo), // completed — kept (latest for wf 200)
-            makeRun(1, 100, "develop", twoDaysAgo), // completed — dropped (wf 100 already has one)
+            makeRun(3, 100, "main", oneHourAgo),
+            makeRun(2, 200, "main", oneHourAgo),
+            makeRun(1, 100, "develop", twoDaysAgo),
           ],
         });
       }),
@@ -629,7 +627,7 @@ describe("fetchWorkflowRuns", () => {
 
   it("computes duration for completed runs", async () => {
     const start = new Date("2026-01-01T10:00:00Z");
-    const end = new Date("2026-01-01T10:05:00Z"); // 5 minutes later
+    const end = new Date("2026-01-01T10:05:00Z");
 
     server.use(
       http.get("https://api.github.com/repos/owner/repo/actions/runs", () => {
@@ -647,7 +645,7 @@ describe("fetchWorkflowRuns", () => {
 
     const runs = await fetchWorkflowRuns(makeOctokit(), "owner", "repo");
 
-    expect(runs[0].duration).toBe(300_000); // 5 minutes in ms
+    expect(runs[0].duration).toBe(300_000);
   });
 });
 

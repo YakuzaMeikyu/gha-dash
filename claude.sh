@@ -1,14 +1,14 @@
 #!/bin/bash
-# claude.sh — Wrapper that injects TPP-aware system prompt into every session.
-#
-# Claude is _supposed_ to follow CLAUDE.md instructions, but in practice it
-# reliably ignores both CLAUDE.md and hooks within a few turns. This wrapper
-# ensures the TPP workflow stays in Claude's system prompt for the entire session.
-#
-# Usage: Called via the `cla` shell function (see docs/TPP-GUIDE.md)
-#   cla              — start a new session with TPP system prompt
-#   cla --resume     — resume a session with TPP system prompt
-#   cla [any args]   — all arguments are passed through to claude
+
+
+
+
+
+
+
+
+
+
 
 DATE=$(date +%Y-%m-%d)
 

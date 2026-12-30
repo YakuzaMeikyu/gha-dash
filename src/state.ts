@@ -1,5 +1,11 @@
 import type { Octokit } from "@octokit/rest";
 import { EventEmitter } from "node:events";
+import {
+  buildPoolKey,
+  buildScaleEnvironment,
+  planPoolScale,
+  runScaleCommand,
+} from "./services/autoscaler.js";
 import { Cache } from "./services/cache.js";
 import { envRepos, readConfig, writeConfig } from "./services/config.js";
 import { EtagCache, installEtagHook } from "./services/etagCache.js";
@@ -14,46 +20,50 @@ import {
   fetchUserRepos,
   fetchWorkflowRuns,
 } from "./services/github.js";
+import { fetchActiveJobsForRepo, type ActiveJob } from "./services/jobs.js";
 import { fetchRunnersForRepos } from "./services/runners.js";
 import {
   computeNextRefresh,
   updateDurationHistory,
 } from "./services/scheduler.js";
 import {
+  SCALE_DOWN_COOLDOWN_MS,
+  SCALE_UP_COOLDOWN_MS,
+  defaultAutoscaleConfig,
   normalizeCachedRun,
   type AppConfig,
+  type AutoscaleConfig,
+  type AutoscalePoolConfig,
+  type AutoscalePoolStatus,
+  type AutoscaleStatus,
   type RepoRunners,
   type RunnersResponse,
+  type ScaleAction,
   type WorkflowRun,
 } from "./types.js";
 
 export interface AppState {
   config: AppConfig;
-  /** Cached client for repository/workflow metadata and rate-limit calls. */
+
   octokit: Octokit;
-  /** Uncached client used only for current Actions-run state. */
+
   runsOctokit: Octokit;
-  /** Token used for raw GitHub requests such as job-log downloads. */
+
   token: string;
   etagCache: EtagCache;
   username: string;
   cache: Cache<WorkflowRun[]>;
   repoCanPush: Map<string, boolean>;
-  /**
-   * Active (non-deleted) workflow IDs per repo, captured during the most
-   * recent full refresh. Used by refreshRepoActive() to filter out runs for
-   * deleted workflows without re-fetching the workflow list every poll.
-   */
+
   workflowIds: Map<string, Set<number>>;
   rateLimit: { remaining: number; limit: number; checkedAt: Date } | null;
-  /** Short-lived cache for repository self-hosted runner listings. */
+
   runnersCache: RunnersResponse | null;
 }
 
 let state: AppState | null = null;
 export let refreshing = false;
 
-/** Emits "refreshed" when a background refresh cycle completes. */
 export const stateEvents = new EventEmitter();
 let refreshPromise: Promise<void> | null = null;
 let refreshTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -86,15 +96,13 @@ export async function initAppState(): Promise<AppState> {
 
   const loaded = await cache.loadFromDisk();
   if (loaded) {
-    // Prune cache to only repos in config (if configured)
     if (config.repos.length > 0) {
       const keep = new Set(config.repos);
       for (const [repo] of cache.entries()) {
         if (!keep.has(repo)) cache.delete(repo);
       }
     }
-    // Fill fields introduced after an older cache was written (runId, event,
-    // actor, runNumber) so restored runs keep working until the next refresh.
+
     let normalized = false;
     for (const [repo, entry] of cache.entries()) {
       const runs = entry.data;
@@ -140,12 +148,6 @@ function emptyRepoRunners(repo: string, error: string | null): RepoRunners {
   };
 }
 
-/**
- * List self-hosted runners for the configured repositories. Results are cached
- * briefly, in-flight requests are shared, rate-limit floor is respected and
- * repositories that refuse runner access are skipped for a few minutes instead
- * of being retried on every poll.
- */
 export async function getRunners(force = false): Promise<RunnersResponse> {
   if (!state) {
     throw new Error("App not initialized. Call initAppState() first.");
@@ -227,10 +229,6 @@ async function loadRunners(force: boolean): Promise<RunnersResponse> {
   return data;
 }
 
-/**
- * Refresh all repos. If a refresh is already in flight, returns the existing
- * promise so callers can await its completion rather than silently no-op.
- */
 export function refreshRuns(): Promise<void> {
   if (!state) return Promise.resolve();
   if (refreshPromise) return refreshPromise;
@@ -244,21 +242,17 @@ async function doRefresh(): Promise<void> {
   if (!state) return;
   refreshing = true;
 
-  // Cancel any in-flight active refresh to prevent concurrent config writes
   if (refreshTimeout) {
     clearTimeout(refreshTimeout);
     refreshTimeout = null;
   }
 
   try {
-    // Check rate limit before doing anything
-    try {
-      state.rateLimit = {
-        ...(await fetchRateLimit(state.octokit)),
-        checkedAt: new Date(),
-      };
-    } catch {
-      // Can't check rate limit — proceed cautiously
+    const checkedRateLimit = await fetchRateLimit(state.octokit).catch(
+      () => null,
+    );
+    if (checkedRateLimit) {
+      state.rateLimit = { ...checkedRateLimit, checkedAt: new Date() };
     }
 
     if (state.rateLimit) {
@@ -273,11 +267,10 @@ async function doRefresh(): Promise<void> {
       }
     }
 
-    // Discover available repos if we haven't yet
     if (state.config.availableRepos.length === 0) {
       const discovered = await fetchUserRepos(state.octokit);
       state.config.availableRepos = discovered;
-      // First-run: also select all discovered repos
+
       if (state.config.repos.length === 0) {
         state.config.repos = discovered;
       }
@@ -287,7 +280,6 @@ async function doRefresh(): Promise<void> {
 
     const repos = state.config.repos;
 
-    // Calculate how many repos we can afford to refresh this cycle
     const maxRepos = computeBudget(state, repos.length);
 
     const { runs, canPush, errors, discoveredBranches, workflowIds } =
@@ -307,8 +299,6 @@ async function doRefresh(): Promise<void> {
       state.repoCanPush.set(repo, pushAllowed);
     }
 
-    // Capture active workflow IDs so refreshRepoActive can filter deleted
-    // workflows without re-fetching the workflow list every active poll.
     for (const [repo, ids] of workflowIds) {
       state.workflowIds.set(repo, ids);
     }
@@ -317,7 +307,6 @@ async function doRefresh(): Promise<void> {
       state.cache.setError(repo, message);
     }
 
-    // Persist newly discovered branches and workflow durations to config
     let configDirty = false;
 
     if (Object.keys(discoveredBranches).length > 0) {
@@ -351,19 +340,16 @@ async function doRefresh(): Promise<void> {
 
     await state.cache.saveToDisk();
 
-    // Update rate limit after the fetch
-    try {
-      state.rateLimit = {
-        ...(await fetchRateLimit(state.octokit)),
-        checkedAt: new Date(),
-      };
+    const refreshedRateLimit = await fetchRateLimit(state.octokit).catch(
+      () => null,
+    );
+    if (refreshedRateLimit) {
+      state.rateLimit = { ...refreshedRateLimit, checkedAt: new Date() };
       const noEtag = state.etagCache.noEtagResponses();
       const noEtagSuffix = noEtag > 0 ? ` (${noEtag} without etag!)` : "";
       console.log(
         `Refreshed ${runs.size} repos. API: ${state.rateLimit.remaining}/${state.rateLimit.limit} remaining. ETag cache: ${state.etagCache.hits()} hits / ${state.etagCache.misses()} misses${noEtagSuffix} (${state.etagCache.size()} entries)`,
       );
-    } catch {
-      // Non-critical
     }
   } catch (err) {
     const status = (err as { status?: number }).status;
@@ -392,14 +378,6 @@ async function doRefresh(): Promise<void> {
   }
 }
 
-/**
- * Compute how many repos we can refresh this cycle based on rate limit budget.
- * Full refresh spends at least one counted call per repo: workflow runs.
- * Active runs add jobs (and occasionally check-suite) calls after the baseline
- * budget is calculated; repository metadata and workflow-list requests are
- * conditional and count only on ETag misses. Returns undefined if no budget
- * constraint applies.
- */
 export function computeBudget(
   state: AppState,
   totalRepos: number,
@@ -410,7 +388,6 @@ export function computeBudget(
   const floor = state.config.rateLimitFloor;
   const pct = state.config.rateBudgetPct / 100;
 
-  // Available = what we're willing to spend this cycle
   const budgetFromPct = Math.floor(limit * pct);
   const available = Math.min(remaining - floor, budgetFromPct);
 
@@ -418,7 +395,7 @@ export function computeBudget(
     available / BASELINE_COUNTED_CALLS_PER_REPO,
   );
 
-  if (affordableRepos >= totalRepos) return undefined; // Can afford all repos
+  if (affordableRepos >= totalRepos) return undefined;
   if (available <= 0) return 0;
 
   return affordableRepos;
@@ -427,7 +404,6 @@ export function computeBudget(
 export function startBackgroundRefresh(): void {
   if (!state) return;
 
-  // Skip immediate refresh if disk cache is fresh
   const newestEntry = getNewestCacheEntry(state);
   const cacheAgeMs = newestEntry ? Date.now() - newestEntry : Infinity;
   const configuredIntervalMs = state.config.refreshInterval * 1000;
@@ -441,9 +417,9 @@ export function startBackgroundRefresh(): void {
 
   scheduleFullRefresh();
   scheduleActiveRefresh();
+  syncAutoscalerSchedule();
 }
 
-/** Schedule the next full refresh (all repos) on the configured interval. */
 function scheduleFullRefresh(): void {
   if (!state) return;
   if (fullRefreshTimeout) clearTimeout(fullRefreshTimeout);
@@ -451,14 +427,10 @@ function scheduleFullRefresh(): void {
   const configuredIntervalMs = state.config.refreshInterval * 1000;
 
   fullRefreshTimeout = setTimeout(() => {
-    refreshRuns(); // reschedules via doRefresh's finally block
+    refreshRuns();
   }, configuredIntervalMs);
 }
 
-/**
- * Schedule a targeted refresh for only repos with active runs. If no repos
- * have active runs, no timer is set (the full refresh handles idle mode).
- */
 function scheduleActiveRefresh(): void {
   if (!state) return;
   if (refreshTimeout) clearTimeout(refreshTimeout);
@@ -472,7 +444,7 @@ function scheduleActiveRefresh(): void {
     configuredIntervalMs,
   );
 
-  if (activeRepos.length === 0) return; // idle — full refresh timer handles it
+  if (activeRepos.length === 0) return;
 
   console.log(
     `Active runs in ${activeRepos.length} repo(s), targeted refresh in ${Math.round(delayMs / 1000)}s`,
@@ -480,12 +452,12 @@ function scheduleActiveRefresh(): void {
 
   refreshTimeout = setTimeout(async () => {
     for (const repo of activeRepos) {
-      if (refreshing) break; // full refresh took over — bail out
+      if (refreshing) break;
       await refreshRepoActive(repo);
     }
     if (!refreshing) {
       stateEvents.emit("refreshed");
-      scheduleActiveRefresh(); // reschedule for next check
+      scheduleActiveRefresh();
     }
   }, delayMs);
 }
@@ -508,13 +480,11 @@ function getNewestCacheEntry(state: AppState): number | null {
   return newest;
 }
 
-/** Refresh a single repo on demand (e.g. from the refresh button) */
 export async function refreshRepo(fullName: string): Promise<void> {
   if (!state) return;
 
   const [owner, repo] = fullName.split("/");
 
-  // Fetch repo metadata (branch + push permission)
   const meta = await fetchRepoMeta(state.octokit, owner, repo);
   if (!state.config.branches[fullName]) {
     state.config.branches[fullName] = meta.defaultBranch;
@@ -536,7 +506,6 @@ export async function refreshRepo(fullName: string): Promise<void> {
     state.cache.set(fullName, runs);
     await state.cache.saveToDisk();
 
-    // Update duration history from completed runs
     const completed = runs.filter(
       (r) => r.status === "completed" && r.duration > 0,
     );
@@ -553,17 +522,6 @@ export async function refreshRepo(fullName: string): Promise<void> {
   }
 }
 
-/**
- * Targeted active-poll refresh for a single repo. Only fetches workflow runs
- * plus the jobs (or check suite) for each active run, skipping repository
- * metadata and workflow lists since neither changes at the active-poll cadence
- * (every ~15s while a run is in flight).
- *
- * Uses state.workflowIds (captured during the most recent full refresh) to
- * filter out runs for deleted workflows. If a repo has no cached workflowIds
- * yet (e.g. process restart before first full refresh completed), the filter
- * is skipped — deleted workflows could appear in the result for one cycle.
- */
 export async function refreshRepoActive(fullName: string): Promise<void> {
   if (!state) return;
 
@@ -606,18 +564,355 @@ export function stopBackgroundRefresh(): void {
     clearTimeout(fullRefreshTimeout);
     fullRefreshTimeout = null;
   }
+  stopAutoscaler();
 }
 
-/**
- * TEST ONLY — replace the module-private state. Lets tests construct an
- * AppState directly and exercise refresh functions without going through the
- * full initAppState flow (which requires a real `gh` CLI). Pass null to clear.
- */
+interface AutoscalePoolRuntime {
+  overSince: number | null;
+  cooldownUntil: number | null;
+  lastActionAt: string | null;
+  lastAction: ScaleAction | null;
+  lastTarget: number | null;
+  lastCommandOk: boolean | null;
+  lastError: string | null;
+}
+
+const autoscaleRuntime = new Map<string, AutoscalePoolRuntime>();
+let autoscaleStatus: AutoscaleStatus = {
+  enabled: false,
+  intervalSeconds: defaultAutoscaleConfig.intervalSeconds,
+  running: false,
+  checkedAt: null,
+  error: null,
+  pools: [],
+};
+let autoscaleTimer: ReturnType<typeof setInterval> | null = null;
+let autoscaleCycle: Promise<AutoscaleStatus> | null = null;
+
+function getAutoscaleRuntime(key: string): AutoscalePoolRuntime {
+  let runtime = autoscaleRuntime.get(key);
+  if (!runtime) {
+    runtime = {
+      overSince: null,
+      cooldownUntil: null,
+      lastActionAt: null,
+      lastAction: null,
+      lastTarget: null,
+      lastCommandOk: null,
+      lastError: null,
+    };
+    autoscaleRuntime.set(key, runtime);
+  }
+  return runtime;
+}
+
+function currentAutoscaleConfig(): AutoscaleConfig {
+  if (!state?.config.autoscale) {
+    return { ...defaultAutoscaleConfig, pools: [] };
+  }
+  return state.config.autoscale;
+}
+
+function idlePoolStatus(
+  pool: AutoscalePoolConfig,
+  reason: string,
+): AutoscalePoolStatus {
+  const runtime = getAutoscaleRuntime(buildPoolKey(pool.repo, pool.label));
+  return {
+    repo: pool.repo,
+    label: pool.label,
+    enabled: pool.enabled,
+    min: pool.min,
+    max: pool.max,
+    idleTimeoutSeconds: pool.idleTimeoutSeconds,
+    target: 0,
+    online: 0,
+    idle: 0,
+    busy: 0,
+    offline: 0,
+    total: 0,
+    queued: 0,
+    running: 0,
+    action: "hold",
+    reason: pool.enabled ? reason : "Pool autoscaling is disabled",
+    error: null,
+    lastActionAt: runtime.lastActionAt,
+    lastAction: runtime.lastAction,
+    lastTarget: runtime.lastTarget,
+    lastCommandOk: runtime.lastCommandOk,
+  };
+}
+
+export function getAutoscaleStatus(): AutoscaleStatus {
+  return autoscaleStatus;
+}
+
+export function stopAutoscaler(): void {
+  if (autoscaleTimer) {
+    clearInterval(autoscaleTimer);
+    autoscaleTimer = null;
+  }
+}
+
+function syncAutoscalerSchedule(): void {
+  stopAutoscaler();
+  const config = currentAutoscaleConfig();
+  autoscaleStatus = {
+    enabled: config.enabled,
+    intervalSeconds: config.intervalSeconds,
+    running: false,
+    checkedAt: autoscaleStatus.checkedAt,
+    error: config.enabled ? null : "Autoscaling is disabled",
+    pools: config.pools.map((pool) =>
+      idlePoolStatus(
+        pool,
+        config.enabled
+          ? "Waiting for first reconcile"
+          : "Autoscaling is disabled",
+      ),
+    ),
+  };
+  if (!state || !config.enabled) return;
+  if (!config.pools.some((pool) => pool.enabled)) return;
+  autoscaleTimer = setInterval(() => {
+    void reconcileAutoscaling();
+  }, config.intervalSeconds * 1000);
+  void reconcileAutoscaling();
+}
+
+export function reconcileAutoscaling(): Promise<AutoscaleStatus> {
+  if (!state) return Promise.resolve(autoscaleStatus);
+  if (autoscaleCycle) return autoscaleCycle;
+  autoscaleCycle = doReconcileAutoscaling().finally(() => {
+    autoscaleCycle = null;
+  });
+  return autoscaleCycle;
+}
+
+async function doReconcileAutoscaling(): Promise<AutoscaleStatus> {
+  const current = state;
+  if (!current) return autoscaleStatus;
+  const config = currentAutoscaleConfig();
+  const checkedAt = new Date().toISOString();
+  if (!config.enabled) {
+    autoscaleStatus = {
+      enabled: false,
+      intervalSeconds: config.intervalSeconds,
+      running: false,
+      checkedAt,
+      error: "Autoscaling is disabled",
+      pools: config.pools.map((pool) =>
+        idlePoolStatus(pool, "Autoscaling is disabled"),
+      ),
+    };
+    return autoscaleStatus;
+  }
+  autoscaleStatus = {
+    ...autoscaleStatus,
+    enabled: true,
+    intervalSeconds: config.intervalSeconds,
+    running: true,
+    error: null,
+  };
+  try {
+    const checkedRateLimit = await fetchRateLimit(current.octokit).catch(
+      () => null,
+    );
+    if (checkedRateLimit) {
+      current.rateLimit = { ...checkedRateLimit, checkedAt: new Date() };
+    }
+    if (
+      current.rateLimit &&
+      current.rateLimit.remaining <= current.config.rateLimitFloor
+    ) {
+      autoscaleStatus = {
+        enabled: true,
+        intervalSeconds: config.intervalSeconds,
+        running: false,
+        checkedAt,
+        error: "Rate limit floor reached; autoscaling skipped",
+        pools: config.pools.map((pool) =>
+          idlePoolStatus(pool, "Rate limit floor reached"),
+        ),
+      };
+      return autoscaleStatus;
+    }
+
+    const runners = await getRunners(false);
+    const runnersByRepo = new Map(
+      runners.repos.map((entry) => [entry.repo, entry]),
+    );
+    const repoJobs = new Map<
+      string,
+      { jobs: ActiveJob[]; error: string | null }
+    >();
+    const enabledRepos = Array.from(
+      new Set(
+        config.pools.filter((pool) => pool.enabled).map((pool) => pool.repo),
+      ),
+    );
+    for (const repo of enabledRepos) {
+      if (
+        current.config.repos.length > 0 &&
+        !current.config.repos.includes(repo)
+      ) {
+        repoJobs.set(repo, {
+          jobs: [],
+          error: "Repository is not watched by this panel",
+        });
+        continue;
+      }
+      const [owner, name] = repo.split("/");
+      try {
+        repoJobs.set(repo, {
+          jobs: await fetchActiveJobsForRepo(current.runsOctokit, owner, name),
+          error: null,
+        });
+      } catch (err) {
+        repoJobs.set(repo, {
+          jobs: [],
+          error: (err as Error).message || "Failed to fetch queued jobs",
+        });
+      }
+    }
+
+    const statusPools: AutoscalePoolStatus[] = [];
+    for (const poolConfig of config.pools) {
+      const key = buildPoolKey(poolConfig.repo, poolConfig.label);
+      const runtime = getAutoscaleRuntime(key);
+      const repoRunners = runnersByRepo.get(poolConfig.repo);
+      const runnerPool =
+        repoRunners?.pools.find(
+          (pool) => pool.label.toLowerCase() === poolConfig.label.toLowerCase(),
+        ) ?? null;
+      const runnerError = repoRunners
+        ? repoRunners.error
+        : "Repository is not in the watched runner list";
+      const jobsInfo = repoJobs.get(poolConfig.repo);
+      const jobs = jobsInfo?.jobs ?? [];
+      const now = Date.now();
+      const plan = planPoolScale({
+        config: poolConfig,
+        jobs,
+        pool: runnerPool,
+        now,
+        overSince: runtime.overSince,
+        cooldownUntil: runtime.cooldownUntil,
+      });
+      let error: string | null = null;
+      let action = plan.action;
+      let reason = plan.reason;
+      let execute = plan.execute;
+      if (!poolConfig.enabled) {
+        action = "hold";
+        reason = "Pool autoscaling is disabled";
+        execute = false;
+      } else if (runnerError) {
+        error = runnerError;
+        action = "hold";
+        reason = "Runner list unavailable";
+        execute = false;
+      } else if (!jobsInfo || jobsInfo.error) {
+        error = jobsInfo?.error ?? "Queue unavailable";
+        action = "hold";
+        reason = "Queue unavailable";
+        execute = false;
+      }
+      if (execute) {
+        const result = await runScaleCommand(
+          poolConfig.scaleCommand,
+          buildScaleEnvironment(poolConfig, plan),
+        );
+        const at = new Date().toISOString();
+        runtime.lastActionAt = at;
+        runtime.lastAction = plan.action;
+        runtime.lastTarget = plan.target;
+        runtime.lastCommandOk = result.ok;
+        if (result.ok) {
+          runtime.cooldownUntil =
+            now +
+            (plan.action === "scale-up"
+              ? SCALE_UP_COOLDOWN_MS
+              : SCALE_DOWN_COOLDOWN_MS);
+          runtime.overSince = null;
+          runtime.lastError = null;
+        } else {
+          runtime.lastError = result.timedOut
+            ? "Scale command timed out"
+            : `Scale command exited with code ${result.exitCode ?? "unknown"}`;
+          error = runtime.lastError;
+          runtime.overSince = plan.overSince;
+        }
+      } else {
+        runtime.overSince = plan.overSince;
+      }
+      statusPools.push({
+        repo: poolConfig.repo,
+        label: poolConfig.label,
+        enabled: poolConfig.enabled,
+        min: poolConfig.min,
+        max: poolConfig.max,
+        idleTimeoutSeconds: poolConfig.idleTimeoutSeconds,
+        target: plan.target,
+        online: plan.online,
+        idle: plan.idle,
+        busy: plan.busy,
+        offline: plan.offline,
+        total: plan.total,
+        queued: plan.queued,
+        running: plan.running,
+        action,
+        reason,
+        error: error ?? runtime.lastError,
+        lastActionAt: runtime.lastActionAt,
+        lastAction: runtime.lastAction,
+        lastTarget: runtime.lastTarget,
+        lastCommandOk: runtime.lastCommandOk,
+      });
+    }
+    autoscaleStatus = {
+      enabled: true,
+      intervalSeconds: config.intervalSeconds,
+      running: false,
+      checkedAt,
+      error: null,
+      pools: statusPools,
+    };
+  } catch (err) {
+    autoscaleStatus = {
+      enabled: config.enabled,
+      intervalSeconds: config.intervalSeconds,
+      running: false,
+      checkedAt,
+      error: (err as Error).message || "Autoscaling failed",
+      pools: config.pools.map((pool) =>
+        idlePoolStatus(pool, "Autoscaling failed"),
+      ),
+    };
+  }
+  stateEvents.emit("autoscaling");
+  return autoscaleStatus;
+}
+
 export function __setStateForTests(s: AppState | null): void {
   state = s;
+  if (s === null) {
+    stopAutoscaler();
+    runnerErrors.clear();
+    runnersPromise = null;
+    autoscaleRuntime.clear();
+    autoscaleCycle = null;
+    autoscaleStatus = {
+      enabled: false,
+      intervalSeconds: defaultAutoscaleConfig.intervalSeconds,
+      running: false,
+      checkedAt: null,
+      error: null,
+      pools: [],
+    };
+  }
 }
 
-/** Re-discover repositories without changing the user's selected repos. */
 export async function refreshAvailableRepos(): Promise<void> {
   if (!state) return;
 
@@ -633,7 +928,6 @@ export async function refreshAvailableRepos(): Promise<void> {
 export async function updateConfig(updates: Partial<AppConfig>): Promise<void> {
   if (!state) return;
 
-  // If repos changed, prune cache to only keep selected repos
   if (updates.repos) {
     const keep = new Set(updates.repos);
     for (const [repo] of state.cache.entries()) {
@@ -647,4 +941,5 @@ export async function updateConfig(updates: Partial<AppConfig>): Promise<void> {
   state.config = { ...state.config, ...updates };
   if (updates.repos !== undefined) state.runnersCache = null;
   await writeConfig(state.config);
+  if (updates.autoscale !== undefined) syncAutoscalerSchedule();
 }

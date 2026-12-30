@@ -47,6 +47,9 @@ src/
     api.ts                — All JSON API endpoints (/api/*)
   services/
     github.ts             — Token extraction, Octokit, all API calls
+    jobs.ts               — Active workflow jobs and their pool labels
+    runners.ts            — Self-hosted runner listing and pool grouping
+    autoscaler.ts         — Policy validation, scale planning and scale-command runner
     cache.ts              — Generic stale-while-revalidate cache with disk persistence
     config.ts             — XDG/APPDATA config read/write, cache persistence
     dispatch.ts           — Workflow YAML fetch/parse, dispatch API
@@ -89,7 +92,10 @@ lore). Key points:
   `GET /api/workflows` every 30s. Reactive state means polls never destroy
   collapse/sort/filter state.
 - **Config**: `~/.config/gha-dash/config.json` stores selected repos, available
-  repos, cached branch names, and rate limit settings.
+  repos, cached branch names, rate limit settings, and autoscaling policies.
+- **Autoscaling**: `state.ts` reconciles each configured pool against queued and
+  running jobs, and invokes the pool's `scaleCommand` with `GHA_DASH_*` state
+  variables; see `docs/AUTOSCALING.md`.
 - **Disk cache**: `~/.config/gha-dash/cache.json` — restarts don't refetch.
 - **Security**: localhost by default (`GHA_DASH_HOST` overrides; the Docker image
   binds `0.0.0.0` behind a `127.0.0.1` host port), token never exposed to
@@ -135,14 +141,25 @@ the browser from triggering extra requests.
 ```bash
 npm test              # all tests
 npm run test:watch    # watch mode
+npm run lint          # pfk no-comment lint + eslint
+npm run verify -- doctor
+npm run verify -- run --feature autoscaling-pfk
 ```
+
+The repository uses project-framework-kit (`pfk`) from the npm package
+`@yakuzaryo/project-framework-kit`, with `verify.config.json`, `.agents/skills/`
+and `AGENTS.md`. Code, config and scripts must contain no comments (shebang
+except); `npm run lint` enforces it. `scripts/verify-autoscaling.mjs` starts the
+built server against a local fixture GitHub API and checks that a queued job
+runs the configured scale command.
 
 - **Unit tests**: types, config, cache (pure logic)
 - **GitHub API tests**: msw intercepts Octokit requests (github-api.test.ts)
 - **Token tests**: mock `execSync` for gh CLI (github.test.ts)
-- **API route tests**: supertest against Express JSON API (routes.test.ts)
+- **API route tests**: supertest against Express JSON API (routes.test.ts, routes-local.test.ts)
 - **YAML parsing**: all `on:` syntax variants for dispatch (dispatch.test.ts)
 - **State tests**: cache prune, delete, refresh-preserves-data (state.test.ts)
+- **Autoscaling tests**: policy parsing, scale planning, command env/timeout and reconcile state (autoscaler.test.ts, autoscaler-state.test.ts)
 
 Config tests stub both `XDG_CONFIG_HOME` and `APPDATA` for cross-platform.
 

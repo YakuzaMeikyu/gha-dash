@@ -61,7 +61,6 @@ describe("refresh cache reconciliation", () => {
     const existing = [mockRun("owner/repo", "ci")];
     cache.set("owner/repo", existing);
 
-    // A successful response is authoritative, including an empty run list.
     const freshRuns: WorkflowRun[] = [];
 
     cache.set("owner/repo", freshRuns);
@@ -75,7 +74,6 @@ describe("refresh cache reconciliation", () => {
     const existing = [mockRun("owner/repo", "ci")];
     cache.set("owner/repo", existing);
 
-    // Simulate: fetch threw an error
     cache.setError("owner/repo", "403 rate limited");
 
     const entry = cache.get("owner/repo");

@@ -76,7 +76,7 @@ export function useWorkflows(pollIntervalMs = 30_000) {
 
   onMounted(async () => {
     loading.value = true;
-    // Retry initial fetch — Express may still be starting (dev race condition)
+
     for (let i = 0; i < 10; i++) {
       if (await fetchWorkflows()) break;
       await new Promise((r) => setTimeout(r, 1000));
@@ -84,7 +84,6 @@ export function useWorkflows(pollIntervalMs = 30_000) {
     loading.value = false;
     timer = setInterval(fetchWorkflows, pollIntervalMs);
 
-    // SSE: server pushes when background refresh completes
     eventSource = new EventSource("/api/events");
     eventSource.onmessage = (event) => {
       try {
@@ -93,7 +92,7 @@ export function useWorkflows(pollIntervalMs = 30_000) {
           fetchWorkflows();
         }
       } catch {
-        // ignore malformed messages
+        return;
       }
     };
   });

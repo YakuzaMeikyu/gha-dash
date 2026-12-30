@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, onUnmounted, ref } from "vue";
-import type { RunnerInfo, RunnersResponse, WorkflowRun } from "../../types.js";
+import type {
+  AutoscaleConfig,
+  AutoscalePoolConfig,
+  AutoscalePoolStatus,
+  AutoscaleStatus,
+  RunnerInfo,
+  RunnersResponse,
+  WorkflowRun,
+} from "../../types.js";
 import { formatDuration, relativeTime } from "../../types.js";
 import StatusBadge from "../components/StatusBadge.vue";
 import { useNow } from "../composables/useNow.js";
@@ -13,6 +21,18 @@ const data = ref<RunnersResponse | null>(null);
 const loading = ref(true);
 const refreshing = ref(false);
 const error = ref<string | null>(null);
+const autoscaleConfig = ref<AutoscaleConfig | null>(null);
+const autoscaleStatus = ref<AutoscaleStatus | null>(null);
+const autoscaleLoading = ref(true);
+const autoscaleSaving = ref(false);
+const reconciling = ref(false);
+const autoscaleError = ref<string | null>(null);
+const editingAutoscale = ref(false);
+const draftAutoscale = ref<AutoscaleConfig>({
+  enabled: false,
+  intervalSeconds: 30,
+  pools: [],
+});
 let timer: ReturnType<typeof setInterval> | null = null;
 let requestSeq = 0;
 let controller: AbortController | null = null;
@@ -47,6 +67,141 @@ async function load(force = false) {
     }
   }
 }
+
+async function loadAutoscale() {
+  try {
+    const res = await fetch("/api/autoscaling");
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(
+        (body as { error?: string } | null)?.error ??
+          `Failed to load autoscaling (${res.status})`,
+      );
+    }
+    const parsed = body as {
+      config: AutoscaleConfig;
+      status: AutoscaleStatus;
+    };
+    autoscaleConfig.value = parsed.config;
+    autoscaleStatus.value = parsed.status;
+    autoscaleError.value = null;
+  } catch (err) {
+    autoscaleError.value = (err as Error).message;
+  } finally {
+    autoscaleLoading.value = false;
+  }
+}
+
+function beginEditAutoscale() {
+  if (!autoscaleConfig.value) return;
+  draftAutoscale.value = {
+    enabled: autoscaleConfig.value.enabled,
+    intervalSeconds: autoscaleConfig.value.intervalSeconds,
+    pools: autoscaleConfig.value.pools.map((pool) => ({ ...pool })),
+  };
+  editingAutoscale.value = true;
+  autoscaleError.value = null;
+}
+
+function addPool() {
+  const repo =
+    data.value?.repos[0]?.repo ?? autoscaleConfig.value?.pools[0]?.repo ?? "";
+  draftAutoscale.value.pools.push({
+    repo,
+    label: "",
+    enabled: true,
+    min: 0,
+    max: 1,
+    idleTimeoutSeconds: 60,
+    scaleCommand: "",
+  });
+}
+
+function removePool(index: number) {
+  draftAutoscale.value.pools.splice(index, 1);
+}
+
+async function saveAutoscale() {
+  autoscaleSaving.value = true;
+  autoscaleError.value = null;
+  try {
+    const res = await fetch("/api/autoscaling", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draftAutoscale.value),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const details = (body as { details?: string[] } | null)?.details;
+      const message =
+        (body as { error?: string } | null)?.error ??
+        `Failed to save autoscaling (${res.status})`;
+      throw new Error(
+        details?.length ? `${message}: ${details.join("; ")}` : message,
+      );
+    }
+    const parsed = body as {
+      config: AutoscaleConfig;
+      status: AutoscaleStatus;
+    };
+    autoscaleConfig.value = parsed.config;
+    autoscaleStatus.value = parsed.status;
+    editingAutoscale.value = false;
+    void loadAutoscale();
+  } catch (err) {
+    autoscaleError.value = (err as Error).message;
+  } finally {
+    autoscaleSaving.value = false;
+  }
+}
+
+async function reconcileNow() {
+  reconciling.value = true;
+  autoscaleError.value = null;
+  try {
+    const res = await fetch("/api/autoscaling/reconcile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(
+        (body as { error?: string } | null)?.error ??
+          `Reconcile failed (${res.status})`,
+      );
+    }
+    autoscaleStatus.value = (body as { status: AutoscaleStatus }).status;
+  } catch (err) {
+    autoscaleError.value = (err as Error).message;
+  } finally {
+    reconciling.value = false;
+  }
+}
+
+function statusFor(pool: AutoscalePoolConfig): AutoscalePoolStatus | null {
+  return (
+    autoscaleStatus.value?.pools.find(
+      (status) =>
+        status.repo === pool.repo &&
+        status.label.toLowerCase() === pool.label.toLowerCase(),
+    ) ?? null
+  );
+}
+
+const autoscaleRows = computed(() =>
+  (autoscaleConfig.value?.pools ?? []).map((pool) => ({
+    pool,
+    status: statusFor(pool),
+  })),
+);
+
+const repoOptions = computed(() => {
+  const repos = new Set<string>();
+  for (const entry of data.value?.repos ?? []) repos.add(entry.repo);
+  for (const pool of autoscaleConfig.value?.pools ?? []) repos.add(pool.repo);
+  return Array.from(repos).sort();
+});
 
 const activeRuns = computed(() => {
   const runs: WorkflowRun[] = [];
@@ -102,8 +257,10 @@ function repoSummary(repo: {
 
 onMounted(() => {
   void load();
+  void loadAutoscale();
   timer = setInterval(() => {
     if (!refreshing.value) void load();
+    void loadAutoscale();
   }, 30_000);
 });
 
@@ -141,6 +298,296 @@ onUnmounted(() => {
     <div v-if="error" class="dispatch-result dispatch-error">
       {{ error }}
     </div>
+
+    <section class="autoscale-section">
+      <div class="section-title-row">
+        <div>
+          <h3>Autoscaling</h3>
+          <p class="hint">
+            Watches queued jobs per runner pool and runs the pool's scale
+            command when capacity should change.
+          </p>
+        </div>
+        <div class="page-title-actions">
+          <span v-if="autoscaleStatus?.checkedAt" class="hint"
+            >Checked {{ relativeTime(autoscaleStatus.checkedAt) }}</span
+          >
+          <button
+            type="button"
+            class="btn-small"
+            :disabled="reconciling || !autoscaleConfig?.enabled"
+            @click="reconcileNow"
+          >
+            {{ reconciling ? "Reconciling..." : "Reconcile now" }}
+          </button>
+          <button
+            type="button"
+            class="btn-small"
+            @click="
+              editingAutoscale
+                ? (editingAutoscale = false)
+                : beginEditAutoscale()
+            "
+          >
+            {{ editingAutoscale ? "Close editor" : "Edit policies" }}
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="autoscaleError"
+        class="dispatch-result dispatch-error"
+        role="alert"
+      >
+        {{ autoscaleError }}
+      </div>
+
+      <div v-if="autoscaleStatus" class="autoscale-summary">
+        <span
+          class="autoscale-state"
+          :class="
+            autoscaleStatus.enabled ? 'autoscale-enabled' : 'autoscale-disabled'
+          "
+          >{{ autoscaleStatus.enabled ? "Enabled" : "Disabled" }}</span
+        >
+        <span class="hint"
+          >Every
+          {{
+            autoscaleConfig?.intervalSeconds ?? autoscaleStatus.intervalSeconds
+          }}s · {{ autoscaleStatus.running ? "reconciling" : "idle" }}</span
+        >
+        <span v-if="autoscaleStatus.error" class="autoscale-error">{{
+          autoscaleStatus.error
+        }}</span>
+      </div>
+
+      <div v-if="autoscaleLoading && !autoscaleStatus" class="loading">
+        Loading autoscaling...
+      </div>
+      <template v-else>
+        <form
+          v-if="editingAutoscale"
+          class="autoscale-editor"
+          @submit.prevent="saveAutoscale"
+        >
+          <div class="autoscale-global-row">
+            <label class="check-label"
+              ><input type="checkbox" v-model="draftAutoscale.enabled" /> Enable
+              autoscaling</label
+            >
+            <label
+              >Interval (seconds)
+              <input
+                type="number"
+                v-model.number="draftAutoscale.intervalSeconds"
+                min="10"
+                max="3600"
+                required
+            /></label>
+          </div>
+          <div v-if="draftAutoscale.pools.length === 0" class="empty-card">
+            No runner pool policies yet. Add one to start scaling.
+          </div>
+          <div v-else class="table-wrap">
+            <table class="data-table autoscale-edit-table">
+              <thead>
+                <tr>
+                  <th>Repository</th>
+                  <th>Pool label</th>
+                  <th>Enabled</th>
+                  <th>Min</th>
+                  <th>Max</th>
+                  <th>Idle timeout (s)</th>
+                  <th>Scale command</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(pool, index) in draftAutoscale.pools" :key="index">
+                  <td>
+                    <input
+                      v-model="pool.repo"
+                      list="autoscale-repos"
+                      placeholder="owner/repo"
+                      aria-label="Repository"
+                      required
+                    />
+                  </td>
+                  <td>
+                    <input
+                      v-model="pool.label"
+                      placeholder="ci-checks"
+                      aria-label="Pool label"
+                      required
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type="checkbox"
+                      v-model="pool.enabled"
+                      aria-label="Enabled"
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type="number"
+                      v-model.number="pool.min"
+                      min="0"
+                      max="1000"
+                      aria-label="Minimum runners"
+                      required
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type="number"
+                      v-model.number="pool.max"
+                      min="0"
+                      max="1000"
+                      aria-label="Maximum runners"
+                      required
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type="number"
+                      v-model.number="pool.idleTimeoutSeconds"
+                      min="0"
+                      max="86400"
+                      aria-label="Idle timeout seconds"
+                      required
+                    />
+                  </td>
+                  <td>
+                    <input
+                      v-model="pool.scaleCommand"
+                      placeholder="node scripts/scale-pool.mjs"
+                      aria-label="Scale command"
+                    />
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      class="btn-small btn-danger"
+                      @click="removePool(index)"
+                    >
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <datalist id="autoscale-repos">
+            <option v-for="repo in repoOptions" :key="repo" :value="repo" />
+          </datalist>
+          <div class="autoscale-editor-actions">
+            <button type="button" class="btn-small" @click="addPool">
+              Add pool policy
+            </button>
+            <button
+              type="submit"
+              class="btn-small btn-primary"
+              :disabled="autoscaleSaving"
+            >
+              {{ autoscaleSaving ? "Saving..." : "Save policies" }}
+            </button>
+          </div>
+        </form>
+        <template v-else>
+          <div
+            v-if="!autoscaleConfig || autoscaleConfig.pools.length === 0"
+            class="empty-card"
+          >
+            No autoscaling policies configured.
+          </div>
+          <div v-else class="table-wrap">
+            <table class="data-table autoscale-status-table">
+              <thead>
+                <tr>
+                  <th>Repository</th>
+                  <th>Pool</th>
+                  <th>Target</th>
+                  <th>Capacity</th>
+                  <th>Demand</th>
+                  <th>Action</th>
+                  <th>Last action</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="row in autoscaleRows"
+                  :key="row.pool.repo + ':' + row.pool.label"
+                >
+                  <td>{{ row.pool.repo }}</td>
+                  <td>
+                    <code>{{ row.pool.label }}</code>
+                    <span v-if="!row.pool.enabled" class="hint"> disabled</span>
+                  </td>
+                  <td>
+                    {{ row.status?.target ?? 0 }}
+                    <span class="hint"
+                      >(min {{ row.pool.min }}, max {{ row.pool.max }})</span
+                    >
+                  </td>
+                  <td>
+                    <template v-if="row.status">
+                      {{ row.status.online }} online
+                      <span class="hint"
+                        >{{ row.status.idle }} idle · {{ row.status.busy }} busy
+                        · {{ row.status.offline }} offline</span
+                      >
+                    </template>
+                    <template v-else>—</template>
+                  </td>
+                  <td>
+                    <template v-if="row.status">
+                      {{ row.status.queued }} queued ·
+                      {{ row.status.running }} running
+                    </template>
+                    <template v-else>—</template>
+                  </td>
+                  <td>
+                    <template v-if="row.status">
+                      <span
+                        class="autoscale-action"
+                        :class="`autoscale-action-${row.status.action}`"
+                        >{{ row.status.action }}</span
+                      >
+                      <span class="hint autoscale-reason">{{
+                        row.status.reason
+                      }}</span>
+                      <div v-if="row.status.error" class="autoscale-error">
+                        {{ row.status.error }}
+                      </div>
+                    </template>
+                    <span v-else class="hint">No status yet</span>
+                  </td>
+                  <td>
+                    <template v-if="row.status && row.status.lastActionAt">
+                      <span
+                        >{{ row.status.lastAction }} →
+                        {{ row.status.lastTarget }}</span
+                      >
+                      <span class="hint">
+                        · {{ relativeTime(row.status.lastActionAt) }}</span
+                      >
+                      <span
+                        v-if="row.status.lastCommandOk === false"
+                        class="autoscale-error"
+                      >
+                        · failed</span
+                      >
+                    </template>
+                    <span v-else class="hint">—</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+      </template>
+    </section>
 
     <section class="queue-section">
       <div class="section-title-row">

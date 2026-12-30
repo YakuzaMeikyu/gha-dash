@@ -80,7 +80,6 @@ export function toWorkflowJob(job: ApiWorkflowJob): WorkflowJob {
   };
 }
 
-/** Fetch a single workflow run with its jobs and steps. */
 export async function fetchRunDetail(
   octokit: Octokit,
   owner: string,
@@ -127,12 +126,6 @@ export async function fetchRunDetail(
   };
 }
 
-/**
- * Decode a GitHub job-log ZIP while streaming its entries, keeping at most
- * `maxBytes` of the log in memory. Text entries win over any other entry (the
- * first non-directory entry is used as a fallback), and logs larger than the
- * cap are reported as truncated rather than dropped.
- */
 export function extractLogText(
   zip: Uint8Array,
   maxBytes: number = MAX_LOG_BYTES,
@@ -250,11 +243,6 @@ async function readBoundedBytes(
   return out;
 }
 
-/**
- * Download and decode a job log. GitHub answers with a redirect to a signed
- * blob URL, so follow redirects manually and never forward the API token to
- * another host.
- */
 export async function fetchJobLog(
   token: string,
   owner: string,
