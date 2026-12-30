@@ -43,8 +43,9 @@ the UI or through environment variables.
   (for example `ci-checks`) with idle/busy/offline capacity, plus the
   queued and currently running runs from the watched repositories
 - **Autoscaling** — per-pool policies watch queued jobs, compute a target
-  runner count between min and max, and run a configurable scale command to
-  start or stop runner containers; see
+  runner count between min and max, and run a configurable scale command; the
+  built-in `dist/scale-pool.js` starts and stops runner containers through the
+  Docker socket (or bring your own command); see
   [docs/AUTOSCALING.md](docs/AUTOSCALING.md)
 - Trigger `workflow_dispatch` workflows with typed input forms
 - Dark mode (automatic via OS preference)
@@ -162,6 +163,27 @@ container mode) and with Docker Engine on macOS/Linux.
   healthy once the UI is served. Compose refuses to start until `GH_TOKEN` is
   set in `.env`.
 
+### Autoscaling with Docker
+
+The image includes `dist/scale-pool.js`, which starts and stops runner
+containers through the Docker socket. Copy the example config, fill in the
+runner image/environment for your pool, then start with the autoscaling
+override so the socket and config are mounted into the panel container:
+
+```bash
+cp scripts/scale-pool.config.example.json scale-pool.config.json
+docker compose -f docker-compose.yml -f docker-compose.autoscale.yml up -d --build
+```
+
+Set the pool's `scaleCommand` to
+`node /app/dist/scale-pool.js --config /data/scale-pool.json` in the Runners
+page. Set `DOCKER_GID` to the socket's group ID when the non-root container
+user cannot access `/var/run/docker.sock`. Run the script without Docker with
+`node dist/scale-pool.js --config scale-pool.config.json`; on native Windows it
+defaults to `\\.\pipe\docker_engine`. See
+[docs/AUTOSCALING.md](docs/AUTOSCALING.md#bundled-docker-socket-scale-script)
+for the configuration reference.
+
 ### Without Compose
 
 ```bash
@@ -198,6 +220,8 @@ running `docker compose`:
 | `GITHUB_API_URL`            | unset             | REST base URL for GitHub Enterprise Server                   |
 | `GHA_DASH_HOST`             | `0.0.0.0`         | Bind address inside the container                            |
 | `GHA_DASH_CONFIG_DIR`       | `/data`           | Directory for `config.json` and `cache.json`                 |
+| `GHA_DASH_SCALE_CONFIG`     | unset             | Scale script config path (autoscaling override sets it)      |
+| `DOCKER_GID`                | unset             | Supplementary group ID for Docker socket access              |
 
 `NODE_IMAGE` (build argument, default `node:26-alpine`) overrides the base image
 for the build and runtime stages, for example when using a registry mirror.

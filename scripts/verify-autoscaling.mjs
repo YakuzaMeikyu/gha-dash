@@ -41,7 +41,7 @@ async function waitFor(predicate, timeoutMs, label) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-function makeFakeGitHub() {
+function makeFakeGitHub(state) {
   const activeRun = {
     id: 501,
     run_number: 9,
@@ -73,6 +73,17 @@ function makeFakeGitHub() {
   return createServer((request, response) => {
     const url = new URL(request.url, "http://127.0.0.1");
     const path = url.pathname;
+    if (
+      request.method === "DELETE" &&
+      path.startsWith("/repos/demo/app/actions/runners/")
+    ) {
+      const id = Number(path.split("/").pop());
+      state.deletedRunners.push(id);
+      state.runners = state.runners.filter((runner) => runner.id !== id);
+      response.statusCode = 204;
+      response.end();
+      return;
+    }
     let body = {};
     if (path === "/user") body = { login: "tester" };
     else if (path === "/user/orgs" || path === "/user/repos") body = [];
@@ -93,8 +104,13 @@ function makeFakeGitHub() {
       body = { total_count: 1, workflow_runs: [activeRun] };
     else if (path === "/repos/demo/app/actions/runs/501/jobs")
       body = { total_count: 1, jobs: [activeJob] };
+    else if (path === "/repos/demo/app/actions/runners/registration-token") {
+      state.registrationTokenRequests++;
+      body = { token: "test-registration-token" };
+    } else if (path === "/repos/demo/app/actions/runners/generate-jitconfig")
+      body = { encoded_jit_config: "test-jit-config" };
     else if (path === "/repos/demo/app/actions/runners")
-      body = { total_count: 0, runners: [] };
+      body = { total_count: state.runners.length, runners: state.runners };
     else {
       response.statusCode = 404;
       response.setHeader("content-type", "application/json");
@@ -103,6 +119,143 @@ function makeFakeGitHub() {
     }
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify(body));
+  });
+}
+
+function makeFakeDocker() {
+  const state = {
+    images: new Set(),
+    containers: [],
+    nextId: 1,
+  };
+  const server = createServer((request, response) => {
+    const chunks = [];
+    request.on("data", (chunk) => chunks.push(chunk));
+    request.on("end", () => {
+      const url = new URL(request.url, "http://docker.local");
+      const send = (status, payload) => {
+        response.statusCode = status;
+        if (payload === undefined) {
+          response.end();
+          return;
+        }
+        response.setHeader("content-type", "application/json");
+        response.end(
+          typeof payload === "string" ? payload : JSON.stringify(payload),
+        );
+      };
+      const rawBody =
+        chunks.length > 0 ? Buffer.concat(chunks).toString("utf8") : "";
+      const body = rawBody ? JSON.parse(rawBody) : null;
+      if (request.method === "GET" && url.pathname === "/containers/json") {
+        send(
+          200,
+          state.containers.map((container) => ({
+            Id: container.id,
+            Names: [`/${container.name}`],
+            State: container.running ? "running" : "exited",
+            Labels: container.labels,
+            Created: container.created,
+          })),
+        );
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/images/create") {
+        const image = `${url.searchParams.get("fromImage")}:${url.searchParams.get("tag") ?? "latest"}`;
+        state.images.add(image);
+        send(200, '{"status":"pulled"}\n');
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/containers/create") {
+        if (!state.images.has(body.Image)) {
+          send(404, { message: `No such image: ${body.Image}` });
+          return;
+        }
+        const name =
+          url.searchParams.get("name") ?? `container-${state.nextId}`;
+        const container = {
+          id: `ctr-${state.nextId}`,
+          name,
+          image: body.Image,
+          env: Object.fromEntries(
+            (body.Env ?? []).map((entry) => {
+              const index = entry.indexOf("=");
+              return [entry.slice(0, index), entry.slice(index + 1)];
+            }),
+          ),
+          labels: body.Labels ?? {},
+          hostConfig: body.HostConfig ?? {},
+          running: false,
+          created: state.nextId,
+        };
+        state.nextId++;
+        state.containers.push(container);
+        send(201, { Id: container.id });
+        return;
+      }
+      const startMatch = url.pathname.match(/^\/containers\/([^/]+)\/start$/);
+      if (request.method === "POST" && startMatch) {
+        const container = state.containers.find(
+          (entry) => entry.id === decodeURIComponent(startMatch[1]),
+        );
+        if (!container) {
+          send(404, { message: "No such container" });
+          return;
+        }
+        container.running = true;
+        send(204);
+        return;
+      }
+      const removeMatch = url.pathname.match(/^\/containers\/([^/]+)$/);
+      if (request.method === "DELETE" && removeMatch) {
+        const id = decodeURIComponent(removeMatch[1]);
+        state.containers = state.containers.filter((entry) => entry.id !== id);
+        send(204);
+        return;
+      }
+      send(404, { message: `unhandled ${request.method} ${url.pathname}` });
+    });
+  });
+  return {
+    state,
+    server,
+    listen(socketPath) {
+      return new Promise((resolveListen, rejectListen) => {
+        server.once("error", rejectListen);
+        server.listen(socketPath, () => {
+          server.off("error", rejectListen);
+          resolveListen();
+        });
+      });
+    },
+    close() {
+      return new Promise((resolveClose) => {
+        server.closeAllConnections();
+        server.close(() => resolveClose());
+      });
+    },
+  };
+}
+
+function runScaleScript(args, env) {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, args, {
+      cwd: root,
+      env: { ...process.env, ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on("error", rejectRun);
+    child.on("close", (code) => {
+      resolveRun({ code, stdout, stderr });
+    });
   });
 }
 
@@ -123,7 +276,13 @@ async function main() {
   const scaleOutput = join(tempDir, "scale-env.json");
   const scaleScript = join(tempDir, "scale.mjs");
   const configDir = join(tempDir, "config");
-  const fakeGitHub = makeFakeGitHub();
+  const githubState = {
+    runners: [],
+    deletedRunners: [],
+    registrationTokenRequests: 0,
+  };
+  const fakeGitHub = makeFakeGitHub(githubState);
+  let fakeDocker = null;
   let server;
   try {
     await writeFile(
@@ -269,6 +428,187 @@ async function main() {
       reconcileBody.status.pools[0].action === "hold",
       "reconcile holds during the registration cooldown",
     );
+
+    const scaleConfigPath = join(tempDir, "scale-pool.json");
+    const dockerSocket = join(tempDir, "docker.sock");
+    fakeDocker = makeFakeDocker();
+    await fakeDocker.listen(dockerSocket);
+    await writeFile(
+      scaleConfigPath,
+      JSON.stringify(
+        {
+          runnerImage: "example/runner:1",
+          registration: "token",
+          runnerEnv: {
+            REPO_URL: "{{repoUrl}}",
+            RUNNER_TOKEN: "{{token}}",
+            RUNNER_NAME: "{{runnerName}}",
+            RUNNER_LABELS: "{{labels}}",
+          },
+          hostConfig: {
+            Binds: ["/var/run/docker.sock:/var/run/docker.sock"],
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    const scaleEnv = {
+      GH_TOKEN: "test-token",
+      GITHUB_API_URL: `http://127.0.0.1:${githubPort}`,
+      GITHUB_SERVER_URL: "https://github.com",
+      GHA_DASH_REPO: "demo/app",
+      GHA_DASH_POOL: "wechat-push-deploy",
+      GHA_DASH_DOCKER_SOCKET: dockerSocket,
+    };
+    const runScale = async (action, target) => {
+      const result = await runScaleScript(
+        ["dist/scale-pool.js", "--config", scaleConfigPath],
+        {
+          ...scaleEnv,
+          GHA_DASH_ACTION: action,
+          GHA_DASH_TARGET: String(target),
+        },
+      );
+      if (result.code !== 0) {
+        throw new Error(
+          `scale-pool ${action} failed: ${result.stderr || result.stdout}`,
+        );
+      }
+      return JSON.parse(result.stdout.trim());
+    };
+
+    const up = await runScale("scale-up", 2);
+    check(
+      up.action === "scale-up" && up.target === 2,
+      "bundled scale script reports scale-up target",
+    );
+    check(
+      fakeDocker.state.images.has("example/runner:1"),
+      "bundled scale script pulls a missing runner image",
+    );
+    check(
+      githubState.registrationTokenRequests === 1,
+      "bundled scale script requests one registration token",
+    );
+    check(
+      fakeDocker.state.containers.length === 2 &&
+        fakeDocker.state.containers.every((entry) => entry.running),
+      "bundled scale script starts the requested runner containers",
+    );
+    check(
+      fakeDocker.state.containers.every(
+        (entry) =>
+          entry.labels["gha-dash.pool"] === "wechat-push-deploy" &&
+          entry.labels["gha-dash.repo"] === "demo/app",
+      ),
+      "bundled scale script labels containers with repo and pool",
+    );
+    check(
+      fakeDocker.state.containers.every(
+        (entry) =>
+          entry.env.REPO_URL === "https://github.com/demo/app" &&
+          entry.env.RUNNER_TOKEN === "test-registration-token" &&
+          entry.env.RUNNER_LABELS === "wechat-push-deploy",
+      ),
+      "bundled scale script renders runner registration environment",
+    );
+    check(
+      new Set(fakeDocker.state.containers.map((entry) => entry.name)).size ===
+        2,
+      "bundled scale script creates unique runner names",
+    );
+
+    const [busyContainer, idleContainer] = fakeDocker.state.containers;
+    const poolLabels = [
+      { name: "self-hosted" },
+      { name: "wechat-push-deploy" },
+    ];
+    githubState.runners = [
+      {
+        id: 101,
+        name: busyContainer.labels["gha-dash.runner"],
+        status: "online",
+        busy: true,
+        labels: poolLabels,
+      },
+      {
+        id: 102,
+        name: idleContainer.labels["gha-dash.runner"],
+        status: "online",
+        busy: false,
+        labels: poolLabels,
+      },
+    ];
+    const down = await runScale("scale-down", 1);
+    check(
+      down.removed.length === 1,
+      "bundled scale script removes one idle container",
+    );
+    check(
+      fakeDocker.state.containers.length === 1 &&
+        fakeDocker.state.containers[0].id === busyContainer.id,
+      "bundled scale script keeps the busy runner container",
+    );
+    check(
+      githubState.deletedRunners.includes(102),
+      "bundled scale script deletes the removed runner registration",
+    );
+
+    busyContainer.running = false;
+    githubState.runners = [
+      {
+        id: 101,
+        name: busyContainer.labels["gha-dash.runner"],
+        status: "offline",
+        busy: false,
+        labels: poolLabels,
+      },
+    ];
+    fakeDocker.state.containers.push(
+      {
+        id: "ctr-orphan",
+        name: "orphan-runner",
+        image: "example/runner:1",
+        env: {},
+        labels: {
+          "gha-dash.pool": "wechat-push-deploy",
+          "gha-dash.repo": "demo/app",
+          "gha-dash.runner": "orphan-runner",
+        },
+        hostConfig: {},
+        running: true,
+        created: 99,
+      },
+      {
+        id: "ctr-foreign",
+        name: "foreign-runner",
+        image: "example/runner:1",
+        env: {},
+        labels: {
+          "gha-dash.pool": "other-pool",
+          "gha-dash.repo": "demo/app",
+        },
+        hostConfig: {},
+        running: false,
+        created: 100,
+      },
+    );
+    const pruned = await runScale("prune", 1);
+    check(
+      pruned.removed.length === 2 && pruned.prunedRunners === 1,
+      "bundled scale script prunes offline runners and stale containers",
+    );
+    check(
+      fakeDocker.state.containers.length === 1 &&
+        fakeDocker.state.containers[0].id === "ctr-foreign",
+      "bundled scale script leaves other pools untouched",
+    );
+    check(
+      githubState.deletedRunners.includes(101),
+      "bundled scale script deletes the offline runner registration",
+    );
+
     console.log(
       JSON.stringify({
         ok: true,
@@ -282,6 +622,7 @@ async function main() {
     throw err;
   } finally {
     if (server) await stopServer(server);
+    if (fakeDocker) await fakeDocker.close();
     await new Promise((resolveClose) => fakeGitHub.close(resolveClose));
     await rm(tempDir, { recursive: true, force: true });
   }

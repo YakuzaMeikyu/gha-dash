@@ -77,8 +77,10 @@ client types, including `AppConfig`, `WorkflowRun`, `RunStatus`, and
 `src/services/autoscaler.ts` validates policies, matches jobs to pool labels,
 plans scale actions and runs the configured scale command, and `src/state.ts`
 owns the reconcile loop, status cache and cooldown state. Policies live in
-`AppConfig.autoscale`; the Runners page edits them and shows status. See
-[AUTOSCALING.md](AUTOSCALING.md).
+`AppConfig.autoscale`; the Runners page edits them and shows status. The
+bundled `src/scale-pool.ts` (`dist/scale-pool.js`) and `src/services/scalePool.ts`
+implement a Docker Engine socket + GitHub API scale command that starts, stops
+and prunes runner containers. See [AUTOSCALING.md](AUTOSCALING.md).
 
 ## Frontend Architecture
 

@@ -1,0 +1,22 @@
+{
+  "runnerImage": "myoung34/github-runner:latest",
+  "registration": "token",
+  "runnerNamePrefix": "gha-runner",
+  "runnerEnv": {
+    "REPO_URL": "{{repoUrl}}",
+    "RUNNER_TOKEN": "{{token}}",
+    "RUNNER_NAME": "{{runnerName}}",
+    "RUNNER_LABELS": "{{labels}}"
+  },
+  "hostConfig": {
+    "Binds": ["/var/run/docker.sock:/var/run/docker.sock"]
+  },
+  "pools": {
+    "wechat-push-deploy": {
+      "hostConfig": {
+        "Memory": 6442450944,
+        "NanoCpus": 3000000000
+      }
+    }
+  }
+}
