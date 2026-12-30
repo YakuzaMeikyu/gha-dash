@@ -190,6 +190,91 @@ needs the same host-visible paths as manually created runners (see
 runner images with `docker pull`: the panel kills the scale command after 60
 seconds.
 
+### Containerized runners and Docker jobs
+
+The bundled script starts each runner as a container, and the default
+`hostConfig.Binds` mounts the host Docker socket into it. Jobs that call
+`docker run`, `docker build` or `docker pull` therefore talk to the host Docker
+daemon, and two default assumptions break:
+
+- **Workspace path**: the runner's default work directory is `/_work`, so the
+  checkout lives at `/_work/<runner-name>/<repo>/<repo>` inside the runner
+  container. When a job passes that path to the host daemon (for example
+  `docker run -v $PWD/gateway:/src ...` or
+  `docker run -v $PWD/scripts:/scripts:ro ...`), the host has no such directory,
+  Docker creates an empty one, and the container fails or times out. Symptoms
+  include `error: could not find 'Cargo.toml' in '/src'`, an empty `/scripts`
+  for the mock-services container, and readiness checks reporting
+  `ECONNREFUSED`.
+- **Published ports**: a job process runs inside the runner container, so its
+  `127.0.0.1` is the runner container's loopback, not the host's. A service
+  started with `docker run -p 127.0.0.1:<port>:...` and polled at
+  `http://127.0.0.1:<port>` from the job is unreachable even when the service is
+  healthy.
+
+To run Docker-dependent jobs on containerized runners:
+
+1. Give the runner a work directory that exists at the same absolute path on the
+   host and inside the runner container. Set `RUNNER_WORKDIR` in `runnerEnv`
+   (supported by the default `myoung34/github-runner` image) and bind-mount the
+   same path in `hostConfig.Binds`, for example
+   `RUNNER_WORKDIR=/gha-work/{{runnerName}}` plus `/gha-work:/gha-work`. The job
+   then runs in `/gha-work/<runner-name>/<repo>/<repo>`, which the host daemon
+   resolves to the same checkout. Create `/gha-work` on the host before scaling
+   up so Docker does not create a root-owned bind source.
+2. Share the host network namespace when jobs publish or consume `127.0.0.1`
+   ports: set `hostConfig.NetworkMode` to `host`. Linux supports this natively;
+   Docker Desktop needs a version with host networking support. Job-started
+   services then bind host loopback directly and the job reaches them at
+   `127.0.0.1:<port>`. With host networking, point the proxy variables at an
+   address the runner container can reach: on Docker Desktop use
+   `http://host.docker.internal:<port>` (`127.0.0.1` was refused there in
+   testing); on Linux a proxy bound to `127.0.0.1` is reachable at
+   `127.0.0.1:<port>`.
+3. Route Docker-dependent workflows to compatible capacity when a deployment
+   also has native or plain containerized runners. Give Docker-capable runners
+   an extra label through `labels` in the scale-pool config and use it in the
+   workflow, for example
+   `runs-on: [self-hosted, <pool-label>, docker-jobs]`. Workflows without that
+   label can stay on native runners, where the path and loopback assumptions
+   hold.
+
+The proxy settings in `runnerEnv` only cover processes started inside the
+runner container. Base images pulled by `docker build` are fetched by the host
+Docker daemon, so the daemon needs its own proxy configuration; `docker info`
+lists the active `HTTP Proxy` and `HTTPS Proxy` values.
+
+[scale-pool.config.containerized-runner.example.json](../scripts/scale-pool.config.containerized-runner.example.json)
+combines these settings with the proxy and git-mirror configuration:
+
+- `RUNNER_WORKDIR` points at `/gha-work/{{runnerName}}`, and `hostConfig.Binds`
+  mounts `/gha-work:/gha-work` alongside `/var/run/docker.sock`.
+- `hostConfig.NetworkMode` is `host` so ports published by job-started
+  services are reachable at `127.0.0.1`.
+- `runnerEnv` sets `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` to the host proxy.
+- `hostConfig.Binds` adds the `gha-git-mirror:/git-mirror:ro` cache volume and
+  `runnerEnv` sets `GIT_CONFIG_*` entries that rewrite
+  `https://github.com/owner/repo` to `file:///git-mirror/repo.git`. Replace
+  `owner/repo` and `repo.git` with your repository and mirror directory name.
+  The volume must already exist and hold a bare mirror at
+  `/git-mirror/<repo>.git`, created and refreshed by your git-mirror container
+  before runners scale up; drop the mirror bind and `GIT_CONFIG_*` entries when
+  you do not use a git mirror.
+
+Troubleshooting:
+
+- `error: could not find 'Cargo.toml' in '/src'`, an empty `/scripts` mount or
+  mock-services `ECONNREFUSED`: the host daemon received a runner-internal
+  workspace path. Check `docker inspect <runner-name> --format '{{json .HostConfig.Binds}}'`,
+  confirm the job working directory is under `/gha-work`, and confirm from the
+  host that `/gha-work/<runner-name>/<repo>/<repo>/scripts` exists.
+- `ECONNREFUSED 127.0.0.1:<port>` from a job while the service container is
+  running: check `docker inspect <runner-name> --format '{{.HostConfig.NetworkMode}}'`
+  reports `host`. If `curl http://127.0.0.1:<port>/healthz` succeeds on the host
+  but not in the job, the runner is not sharing the host network namespace.
+- If `docker build` stalls while pulling a base image, check `docker info` for
+  the daemon proxy: the daemon, not `runnerEnv`, downloads the image layers.
+
 ### Docker deployment
 
 The image already contains `dist/scale-pool.js`. Copy the example config and
