@@ -47,10 +47,7 @@
       "title": "内置 scale-pool：实例 label 过滤 → 本地旧 runner 认领 → prune / scale-down / scale-up 隔离",
       "initial": "invoke",
       "direction": "TB",
-      "terminal_states": [
-        "done",
-        "failed"
-      ],
+      "terminal_states": ["done", "failed"],
       "state_count": 12,
       "transition_count": 22,
       "svg": {
