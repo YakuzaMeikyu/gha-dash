@@ -7,17 +7,24 @@ panel shows the resulting CI activity.
 
 ## What the panel reads
 
-| Panel area      | GitHub API                                                                              | Data                                                             |
-| --------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| Actions         | `GET /repos/{owner}/{repo}/actions/runs`                                                | Active runs and the latest completed run per workflow            |
-| Run detail      | `GET /repos/{owner}/{repo}/actions/runs/{run_id}` and `/jobs`                           | Jobs, steps, runner names, labels, durations                     |
-| Job log         | `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs`                                  | Log archive streamed and unzipped on the server, capped at 1 MiB |
-| Runner pools    | `GET /repos/{owner}/{repo}/actions/runners`                                             | Self-hosted runners, status, busy flag, labels                   |
-| Actions buttons | `POST .../runs/{run_id}/rerun`, `/rerun-failed-jobs`, `/cancel`, `/jobs/{job_id}/rerun` | Re-run and cancel controls                                       |
-| Repo header     | `GET /repos/{owner}/{repo}` and `GET .../actions/workflows`                             | Default branch, push permission and active workflow IDs          |
+| Panel area      | GitHub API                                                                              | Data                                                                                      |
+| --------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Actions         | `GET /repos/{owner}/{repo}/actions/runs` and `/runs/{run_id}/jobs`                      | Active runs (queued vs running from their jobs) and the latest completed run per workflow |
+| Run detail      | `GET /repos/{owner}/{repo}/actions/runs/{run_id}` and `/jobs`                           | Jobs, steps, runner names, labels, durations, run status                                  |
+| Job log         | `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs`                                  | Log archive streamed and unzipped on the server, capped at 1 MiB                          |
+| Runner pools    | `GET /repos/{owner}/{repo}/actions/runners`                                             | Self-hosted runners, status, busy flag, labels                                            |
+| Actions buttons | `POST .../runs/{run_id}/rerun`, `/rerun-failed-jobs`, `/cancel`, `/jobs/{job_id}/rerun` | Re-run and cancel controls                                                                |
+| Repo header     | `GET /repos/{owner}/{repo}` and `GET .../actions/workflows`                             | Default branch, push permission and active workflow IDs                                   |
 
 The panel never calls Pull requests or Issues endpoints; the repository header
 shows only a link to the repository, not PR or issue counts.
+
+Active runs resolve their status from the jobs in their latest attempt, because
+GitHub's workflow-run and check-suite aggregates can lag behind the jobs. A run
+shows **Running** only while at least one job is in progress; when every
+unfinished job is waiting for a runner, the run shows **Queued**. The check
+suite is still read when the jobs have all finished (for the conclusion) or when
+job statuses are unavailable.
 
 Runs and job details are polled; job logs are downloaded only when you press
 **View log**. Runner listings are cached for 45 seconds, share in-flight

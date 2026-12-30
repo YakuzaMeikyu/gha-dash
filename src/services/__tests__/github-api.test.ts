@@ -1,7 +1,15 @@
 import { Octokit } from "@octokit/rest";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest";
 import { EtagCache, installEtagHook } from "../etagCache.js";
 import {
   createRunsOctokit,
@@ -15,6 +23,14 @@ import {
 const server = setupServer();
 
 beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+beforeEach(() => {
+  server.use(
+    http.get(
+      "https://api.github.com/repos/owner/repo/actions/runs/:runId/jobs",
+      () => HttpResponse.json({ total_count: 0, jobs: [] }),
+    ),
+  );
+});
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
@@ -413,6 +429,135 @@ describe("fetchWorkflowRuns", () => {
     expect(runs).toHaveLength(1);
     expect(runs[0].status).toBe("completed");
     expect(runs[0].conclusion).toBe("failure");
+  });
+
+  it("reports running when a job is running even if run and suite say queued", async () => {
+    server.use(
+      http.get("https://api.github.com/repos/owner/repo/actions/runs", () =>
+        HttpResponse.json({
+          total_count: 1,
+          workflow_runs: [
+            makeRun(5, 100, "main", now, {
+              status: "queued",
+              conclusion: null,
+              check_suite_id: 50,
+            }),
+          ],
+        }),
+      ),
+      http.get("https://api.github.com/repos/owner/repo/check-suites/50", () =>
+        HttpResponse.json({
+          id: 50,
+          status: "queued",
+          conclusion: null,
+          updated_at: now.toISOString(),
+        }),
+      ),
+      http.get(
+        "https://api.github.com/repos/owner/repo/actions/runs/5/jobs",
+        () =>
+          HttpResponse.json({
+            total_count: 3,
+            jobs: [
+              { status: "completed" },
+              { status: "in_progress" },
+              { status: "queued" },
+            ],
+          }),
+      ),
+    );
+
+    const runs = await fetchWorkflowRuns(
+      createRunsOctokit("test-token"),
+      "owner",
+      "repo",
+    );
+
+    expect(runs).toHaveLength(1);
+    expect(runs[0].status).toBe("in_progress");
+  });
+
+  it("reports queued when the suite says in progress but every job waits", async () => {
+    server.use(
+      http.get("https://api.github.com/repos/owner/repo/actions/runs", () =>
+        HttpResponse.json({
+          total_count: 1,
+          workflow_runs: [
+            makeRun(6, 100, "main", now, {
+              status: "in_progress",
+              conclusion: null,
+              check_suite_id: 51,
+            }),
+          ],
+        }),
+      ),
+      http.get("https://api.github.com/repos/owner/repo/check-suites/51", () =>
+        HttpResponse.json({
+          id: 51,
+          status: "in_progress",
+          conclusion: null,
+          updated_at: now.toISOString(),
+        }),
+      ),
+      http.get(
+        "https://api.github.com/repos/owner/repo/actions/runs/6/jobs",
+        () =>
+          HttpResponse.json({
+            total_count: 2,
+            jobs: [{ status: "completed" }, { status: "queued" }],
+          }),
+      ),
+    );
+
+    const runs = await fetchWorkflowRuns(
+      createRunsOctokit("test-token"),
+      "owner",
+      "repo",
+    );
+
+    expect(runs).toHaveLength(1);
+    expect(runs[0].status).toBe("queued");
+  });
+
+  it("reads every job page before deciding whether a run is queued", async () => {
+    server.use(
+      http.get("https://api.github.com/repos/owner/repo/actions/runs", () =>
+        HttpResponse.json({
+          total_count: 1,
+          workflow_runs: [
+            makeRun(7, 100, "main", now, {
+              status: "queued",
+              conclusion: null,
+            }),
+          ],
+        }),
+      ),
+      http.get(
+        "https://api.github.com/repos/owner/repo/actions/runs/7/jobs",
+        ({ request }) => {
+          const page = new URL(request.url).searchParams.get("page");
+          if (page === "2") {
+            return HttpResponse.json({
+              total_count: 101,
+              jobs: [{ status: "in_progress" }],
+            });
+          }
+          return HttpResponse.json({
+            total_count: 101,
+            jobs: Array.from({ length: 100 }, () => ({ status: "queued" })),
+          });
+        },
+      ),
+    );
+
+    const runs = await fetchWorkflowRuns(
+      createRunsOctokit("test-token"),
+      "owner",
+      "repo",
+    );
+
+    expect(runs).toHaveLength(1);
+    expect(runs[0].status).toBe("in_progress");
   });
 
   it("keeps all active runs across multiple workflows plus latest completed", async () => {

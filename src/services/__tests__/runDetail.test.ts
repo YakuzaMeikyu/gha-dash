@@ -189,6 +189,105 @@ describe("fetchRunDetail", () => {
     expect(detail.jobs[0].steps[0].name).toBe("Run tests");
     expect(detail.jobs[1].labels).toEqual(["ci-deploy"]);
   });
+
+  it("shows running when a job runs even if the run aggregate still says queued", async () => {
+    server.use(
+      http.get("https://api.github.com/repos/owner/repo/actions/runs/43", () =>
+        HttpResponse.json({
+          id: 43,
+          run_number: 18,
+          run_attempt: 1,
+          workflow_id: 100,
+          head_branch: "main",
+          head_sha: "0123456789abcdef",
+          status: "queued",
+          conclusion: null,
+          created_at: "2026-12-30T01:00:00Z",
+          updated_at: "2026-12-30T01:02:00Z",
+          run_started_at: "2026-12-30T01:00:05Z",
+          html_url: "https://github.com/owner/repo/actions/runs/43",
+          path: ".github/workflows/ci-cd.yml",
+        }),
+      ),
+      http.get(
+        "https://api.github.com/repos/owner/repo/actions/runs/43/jobs",
+        () =>
+          HttpResponse.json({
+            total_count: 2,
+            jobs: [
+              {
+                id: 1,
+                run_id: 43,
+                name: "checks",
+                status: "completed",
+                conclusion: "success",
+              },
+              {
+                id: 2,
+                run_id: 43,
+                name: "deploy",
+                status: "in_progress",
+                conclusion: null,
+              },
+            ],
+          }),
+      ),
+    );
+
+    const detail = await fetchRunDetail(makeOctokit(), "owner", "repo", 43);
+
+    expect(detail.run.status).toBe("in_progress");
+    expect(detail.jobs[1].status).toBe("in_progress");
+  });
+
+  it("shows queued when every unfinished job waits for a runner", async () => {
+    server.use(
+      http.get("https://api.github.com/repos/owner/repo/actions/runs/44", () =>
+        HttpResponse.json({
+          id: 44,
+          run_number: 19,
+          run_attempt: 1,
+          workflow_id: 100,
+          head_branch: "main",
+          head_sha: "0123456789abcdef",
+          status: "in_progress",
+          conclusion: null,
+          created_at: "2026-12-30T01:00:00Z",
+          updated_at: "2026-12-30T01:02:00Z",
+          run_started_at: "2026-12-30T01:00:05Z",
+          html_url: "https://github.com/owner/repo/actions/runs/44",
+          path: ".github/workflows/ci-cd.yml",
+        }),
+      ),
+      http.get(
+        "https://api.github.com/repos/owner/repo/actions/runs/44/jobs",
+        () =>
+          HttpResponse.json({
+            total_count: 2,
+            jobs: [
+              {
+                id: 1,
+                run_id: 44,
+                name: "checks",
+                status: "completed",
+                conclusion: "success",
+              },
+              {
+                id: 2,
+                run_id: 44,
+                name: "deploy",
+                status: "queued",
+                conclusion: null,
+              },
+            ],
+          }),
+      ),
+    );
+
+    const detail = await fetchRunDetail(makeOctokit(), "owner", "repo", 44);
+
+    expect(detail.run.status).toBe("queued");
+  });
 });
 
 describe("extractLogText", () => {

@@ -253,10 +253,42 @@ export function displayStatus(run: WorkflowRun): string {
   return run.status;
 }
 
-/** Readable label for a status token ("in_progress" → "In progress") */
+/** Readable label for a status token ("in_progress" → "Running") */
 export function formatStatusLabel(status: string): string {
+  if (status === "in_progress") return "Running";
   const label = status.split("_").filter(Boolean).join(" ");
   return label ? label.charAt(0).toUpperCase() + label.slice(1) : "";
+}
+
+/**
+ * Resolve an active run's status from the jobs GitHub reports for it. A run is
+ * running only while at least one job is in progress; while every unfinished
+ * job waits for a runner the run is queued. Completed runs and runs without
+ * job statuses keep the status supplied by GitHub.
+ */
+export function resolveRunStatus(
+  current: RunStatus,
+  jobStatuses: string[],
+): RunStatus {
+  if (current === "completed" || jobStatuses.length === 0) return current;
+  if (jobStatuses.includes("in_progress")) return "in_progress";
+  if (
+    current === "waiting" ||
+    current === "pending" ||
+    current === "requested"
+  ) {
+    return current;
+  }
+  if (jobStatuses.includes("waiting")) return "waiting";
+  if (
+    jobStatuses.some(
+      (status) =>
+        status === "queued" || status === "pending" || status === "requested",
+    )
+  ) {
+    return "queued";
+  }
+  return current;
 }
 
 /** Extract the numeric run id from a GitHub run HTML URL. */

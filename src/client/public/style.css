@@ -1168,8 +1168,7 @@ th.sort-desc::after {
 .icon-queued,
 .icon-waiting,
 .icon-pending,
-.icon-requested,
-.icon-in_progress {
+.icon-requested {
   background: var(--neutral-bg);
   color: var(--text-muted);
 }
@@ -1183,6 +1182,17 @@ th.sort-desc::after {
   border: 1.5px solid currentColor;
   border-radius: 50%;
   box-sizing: border-box;
+}
+.icon-in_progress {
+  background: var(--pending-bg);
+  color: var(--pending);
+}
+.icon-in_progress::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 /* Run detail */
