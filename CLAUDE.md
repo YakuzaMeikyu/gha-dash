@@ -150,7 +150,7 @@ Config tests stub both `XDG_CONFIG_HOME` and `APPDATA` for cross-platform.
 
 See `docs/RELEASING.md` for the maintainer release procedure.
 
-- `build.yml` validates Node 26 on Ubuntu, macOS, and Windows, and the release
+- `build.yml` validates Node 26 on Ubuntu and Windows, and the release
   and publish jobs verify the pinned Node 26.15.1 / npm 11.21.3 toolchain before
   creates a signed release commit and tag after manual dispatch. The version
   bump comes from the `## [Unreleased (patch|minor|major)]` heading in
