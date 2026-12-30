@@ -10,8 +10,8 @@ Runners navigation link; viewport 1400x1100; light theme; same scenario.
 
 | Role              | Revision                                   |
 | ----------------- | ------------------------------------------ |
-| Baseline (Before) | `047fcd69d88d85a85f0cab85a0b06a00115d1da8` |
-| Captured (After)  | `ceb704f77eb3cc53735576a55ddf0d2f3b73a9d6` |
+| Baseline (Before) | `5baa4ae95fccd8d6b0f40e566636978a505d359e` |
+| Captured (After)  | `53f420be150644f03a51e54857c15e5b518dbb71` |
 
 ## Scenario
 
@@ -30,8 +30,8 @@ Runners navigation link; viewport 1400x1100; light theme; same scenario.
 
 | Attachment                                                                                            | Revision  | Scenario                                                                                                                                               | SHA-256                                                            | Bytes  | Size      |
 | ----------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ | ------ | --------- |
-| [before-runners.png](https://github.com/user-attachments/assets/307b0d53-321c-45f5-b9b5-061fff2e4e38) | `047fcd6` | Baseline Runners page: queued/running tables, pool cards and runner table; no autoscaling controls.                                                    | `a4c567585e6ec1d3fd143dc3b3434f429ae1dad08ba5c0b8594e77d17fb9b4da` | 83146  | 1400x1100 |
-| [after-runners.png](https://github.com/user-attachments/assets/effff6a2-cc71-439a-bfd5-42c1cba91282)  | `ceb704f` | Same scenario with the new Autoscaling section: Enabled, policy table with target/capacity/demand/action/last action, Reconcile now and Edit policies. | `603d2c5521d10f8e044654a01131b635de2880b2bb4dbbca9b9e443100d5b034` | 125632 | 1400x1100 |
+| [before-runners.png](https://github.com/user-attachments/assets/7c5c0984-5c4f-46b3-a4e9-c7726ee5bb2b) | `5baa4ae` | Baseline Runners page: queued/running tables, pool cards and runner table; no autoscaling controls.                                                    | `2a574c98218185dec3a60e42b6db1e9484bfef4c86ee3b87be0817a79e46f452` | 82842  | 1400x1100 |
+| [after-runners.png](https://github.com/user-attachments/assets/c7ab1590-7649-4b56-89f0-59dcbfff2c47)  | `53f420b` | Same scenario with the new Autoscaling section: Enabled, policy table with target/capacity/demand/action/last action, Reconcile now and Edit policies. | `b3e3315d8856009b7473d3fb02c56977fc35564ae8a41cdc33d2bbef005e8c9d` | 125330 | 1400x1100 |
 
 The captures are static UI; no animation or motion feedback was added, so no
 GIF or animation metrics are included. Chrome and Xvfb were reclaimed with

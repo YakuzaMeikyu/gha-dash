@@ -9,12 +9,12 @@
     "kind": "feature",
     "id": "autoscaling-pfk",
     "title": "Runner 池自动扩缩容控制面（含 PFK 接入）验收状态机",
-    "ref": "ceb704f（基线 047fcd6）"
+    "ref": "53f420b（基线 5baa4ae）"
   },
   "source": {
     "file": "acceptance.yaml",
     "bytes": 15866,
-    "sha256": "3581ab1a0c38b6e9c1fc67a56506dbddfe8e582badc696159daceb193ebf5404"
+    "sha256": "a847925ad6c6092286dd02e5a86751209ce1677ade4e2a53f7408095e5b79eab"
   },
   "machines": [
     {
@@ -28,14 +28,14 @@
       "svg": {
         "file": "reconcile-policy.svg",
         "bytes": 48767,
-        "sha256": "6c1dcf7327ab0d127a4da19661ec7c81224e01e0dd3027ec0ca0c789bfa838a3",
+        "sha256": "d46ad1c8c460e9a164e63be001b980f66b69813f4f13af3efa48b146300ef239",
         "width": 3790,
         "height": 1911
       },
       "png": {
         "file": "reconcile-policy.png",
-        "bytes": 1477258,
-        "sha256": "b3ee49a9b583a1caea7d5ee71c0b614d958bc5caa6a077828ef975c9d59d149d",
+        "bytes": 1477485,
+        "sha256": "8fe4a832621a7f100d49b92a0d2a9d1f3e7d748de59712bbed5cafa17c7f9fc0",
         "width": 7580,
         "height": 3822
       },
@@ -53,14 +53,14 @@
       "svg": {
         "file": "scale-command-lifecycle.svg",
         "bytes": 27666,
-        "sha256": "f512b3a229c04601fe38cabd4570a6ad0aaed37c89fa6fe160b1baa704c300dc",
+        "sha256": "1ad7fef3de009466ac1e352552887d27ad589223acac6c15ad8e7f8b56b4fd69",
         "width": 1705,
         "height": 1856
       },
       "png": {
         "file": "scale-command-lifecycle.png",
-        "bytes": 754197,
-        "sha256": "11885573e242589b5df638c3605fb03f5afcf4c0e6a8f4c823e21b5591a5e637",
+        "bytes": 754387,
+        "sha256": "8679076cccb5c79d3b18e8b05dcfa4868c518703591b20ee1f778042be16452a",
         "width": 3410,
         "height": 3712
       },

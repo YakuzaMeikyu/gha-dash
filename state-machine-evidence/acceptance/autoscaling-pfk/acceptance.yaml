@@ -3,7 +3,7 @@ acceptance:
   kind: feature
   id: autoscaling-pfk
   title: "Runner 池自动扩缩容控制面（含 PFK 接入）验收状态机"
-  ref: "ceb704f（基线 047fcd6）"
+  ref: "53f420b（基线 5baa4ae）"
 machines:
   - id: reconcile-policy
     title: "每周期池策略决策：禁用 / 门禁 / 保持 / 扩缩容 / 冷却 / 清理 / 失败"

@@ -3,18 +3,18 @@
 - 验收类型：`feature`
 - 验收 ID：`autoscaling-pfk`
 - 标题：Runner 池自动扩缩容控制面（含 PFK 接入）验收状态机
-- 定义：`state-machine-evidence/acceptance/autoscaling-pfk/acceptance.yaml`（`sha256: 3581ab1a0c38b6e9c1fc67a56506dbddfe8e582badc696159daceb193ebf5404`，15866 bytes）
+- 定义：`state-machine-evidence/acceptance/autoscaling-pfk/acceptance.yaml`（`sha256: a847925ad6c6092286dd02e5a86751209ce1677ade4e2a53f7408095e5b79eab`，15866 bytes）
 - 证据记录：`state-machine-evidence/acceptance/autoscaling-pfk/evidence.json`
-- 基线提交：`047fcd69d88d85a85f0cab85a0b06a00115d1da8`
-- 改动提交：`ceb704f77eb3cc53735576a55ddf0d2f3b73a9d6`
+- 基线提交：`5baa4ae95fccd8d6b0f40e566636978a505d359e`
+- 改动提交：`53f420be150644f03a51e54857c15e5b518dbb71`
 - 绘制方式：由 subagent 直接读取最终源码（`src/services/autoscaler.ts`、`src/services/jobs.ts`、`src/state.ts`）、测试（`autoscaler.test.ts`、`autoscaler-state.test.ts`、`jobs.test.ts`、`routes-local.test.ts`、`scripts/verify-autoscaling.mjs`）与 diff 后编写定义，运行 `npx pfk state-machine validate` 与 `npx pfk state-machine render` 生成；图片与 HTML 不入 git，通过 PR 附件提供。
 
 ## 状态机图
 
 | 机器 ID                   | 状态 / 迁移 | 场景                                                                                       | 附件                                                                                                                                                                                                                            | 尺寸                          | Bytes                   | SHA-256                                                                                                                                         |
 | ------------------------- | ----------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reconcile-policy`        | 8 / 37      | 每周期池策略决策：禁用、门禁跳过、保持现状、扩容、冷却等待、缩容、清理离线、命令或周期失败 | [reconcile-policy.png](https://github.com/user-attachments/assets/9648bc74-045c-4b2a-bacd-fd6cd3902ba7) · [reconcile-policy.svg](https://github.com/user-attachments/assets/3ccd9349-5e90-4486-a68c-0815b7c3b438)               | PNG 7580×3822 · SVG 3790×1911 | PNG 1477258 · SVG 48767 | PNG `b3ee49a9b583a1caea7d5ee71c0b614d958bc5caa6a077828ef975c9d59d149d` · SVG `6c1dcf7327ab0d127a4da19661ec7c81224e01e0dd3027ec0ca0c789bfa838a3` |
-| `scale-command-lifecycle` | 9 / 15      | scale 命令生命周期：spawn、running、成功、失败、超时、输出上限、冷却中、错误已记录         | [scale-command-lifecycle.png](https://github.com/user-attachments/assets/80f0e6a9-8c55-48aa-b5ee-6834b49e5b76) · [scale-command-lifecycle.svg](https://github.com/user-attachments/assets/bc1ddfd4-8370-472a-b7b2-b0645a6fccf7) | PNG 3410×3712 · SVG 1705×1856 | PNG 754197 · SVG 27666  | PNG `11885573e242589b5df638c3605fb03f5afcf4c0e6a8f4c823e21b5591a5e637` · SVG `f512b3a229c04601fe38cabd4570a6ad0aaed37c89fa6fe160b1baa704c300dc` |
+| `reconcile-policy`        | 8 / 37      | 每周期池策略决策：禁用、门禁跳过、保持现状、扩容、冷却等待、缩容、清理离线、命令或周期失败 | [reconcile-policy.png](https://github.com/user-attachments/assets/6c45e237-ffe9-4901-873a-2b0fbe0ddedb) · [reconcile-policy.svg](https://github.com/user-attachments/assets/86aaee98-8220-476b-99a2-b81abd0eb88a)               | PNG 7580×3822 · SVG 3790×1911 | PNG 1477485 · SVG 48767 | PNG `8fe4a832621a7f100d49b92a0d2a9d1f3e7d748de59712bbed5cafa17c7f9fc0` · SVG `d46ad1c8c460e9a164e63be001b980f66b69813f4f13af3efa48b146300ef239` |
+| `scale-command-lifecycle` | 9 / 15      | scale 命令生命周期：spawn、running、成功、失败、超时、输出上限、冷却中、错误已记录         | [scale-command-lifecycle.png](https://github.com/user-attachments/assets/d201b45a-84da-4fe4-98b5-f207afab0b59) · [scale-command-lifecycle.svg](https://github.com/user-attachments/assets/e2f4c3d2-7823-4a3a-a938-ca8c7b58014e) | PNG 3410×3712 · SVG 1705×1856 | PNG 754387 · SVG 27666  | PNG `8679076cccb5c79d3b18e8b05dcfa4868c518703591b20ee1f778042be16452a` · SVG `1ad7fef3de009466ac1e352552887d27ad589223acac6c15ad8e7f8b56b4fd69` |
 
 ## 说明
 
