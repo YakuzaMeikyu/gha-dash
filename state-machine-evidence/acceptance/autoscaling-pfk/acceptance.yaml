@@ -3,7 +3,7 @@ acceptance:
   kind: feature
   id: autoscaling-pfk
   title: "Runner 池自动扩缩容控制面（含 PFK 接入）验收状态机"
-  ref: "53f420b（基线 5baa4ae）"
+  ref: "924edf4（基线 5baa4ae）"
 machines:
   - id: reconcile-policy
     title: "每周期池策略决策：禁用 / 门禁 / 保持 / 扩缩容 / 冷却 / 清理 / 失败"
@@ -250,7 +250,7 @@ machines:
         tone: neutral
       - id: spawning
         label: 启动子进程
-        note: "POSIX /bin/sh -c；Windows cmd.exe /d /s /c"
+        note: "spawn(command, {shell: true})：平台 shell 解析并执行命令"
         tone: info
       - id: running
         label: 运行中
@@ -290,7 +290,7 @@ machines:
         to: spawning
         event: reconcile 判定 execute=true
         guard: "池 enabled、runner 与队列可用且策略返回需执行动作"
-        action: "spawn(shell, args, {detached, env: process.env + GHA_DASH_*})"
+        action: "spawn(command, {shell: true, detached, env: process.env + GHA_DASH_*})"
       - from: spawning
         to: running
         event: 子进程已启动
