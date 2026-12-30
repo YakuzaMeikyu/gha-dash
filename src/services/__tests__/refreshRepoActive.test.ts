@@ -58,7 +58,7 @@ function makeState(): AppState {
     etagCache,
     username: "test-user",
     cache: new Cache<WorkflowRun[]>(300),
-    repoStats: new Map(),
+    repoCanPush: new Map(),
     workflowIds: new Map(),
     rateLimit: null,
     runnersCache: null,
@@ -91,7 +91,7 @@ function makeApiRun(
 }
 
 describe("refreshRepoActive", () => {
-  it("only fetches workflow runs (no repo meta, workflow list, or pulls)", async () => {
+  it("only fetches workflow runs (no repo meta or workflow list)", async () => {
     const state = makeState();
     state.workflowIds.set("owner/repo", new Set([100]));
     __setStateForTests(state);

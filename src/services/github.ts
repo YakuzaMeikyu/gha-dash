@@ -115,7 +115,6 @@ export async function fetchOrgRepos(
 
 export interface RepoMeta {
   defaultBranch: string;
-  openIssuesAndPrs: number;
   canPush: boolean;
 }
 
@@ -127,52 +126,7 @@ export async function fetchRepoMeta(
   const { data } = await octokit.repos.get({ owner, repo });
   return {
     defaultBranch: data.default_branch,
-    openIssuesAndPrs: data.open_issues_count,
     canPush: data.permissions?.push ?? false,
-  };
-}
-
-export interface RepoStats {
-  openPrs: number;
-  openIssues: number;
-  canPush: boolean;
-}
-
-export async function fetchRepoStats(
-  octokit: Octokit,
-  owner: string,
-  repo: string,
-  openIssuesAndPrs: number,
-  canPush: boolean,
-): Promise<RepoStats> {
-  // GitHub's open_issues_count includes PRs. Fetch open PR count
-  // with per_page=1 and read the Link header for the real total.
-  //
-  // GitHub's ETag for `pulls.list` only hashes the visible body (the
-  // newest PR), not the full list state. If we cached the response and
-  // closed older PRs, we'd get a 304 and the cached Link header would
-  // report the stale total. Skip ETag caching here to keep counts fresh.
-  const resp = await octokit.pulls.list({
-    owner,
-    repo,
-    state: "open",
-    per_page: 1,
-    headers: { [SKIP_ETAG_CACHE_HEADER]: "1" },
-  });
-
-  let openPrs = resp.data.length;
-  if (openPrs > 0) {
-    const link =
-      (resp as unknown as { headers: Record<string, string> }).headers.link ??
-      "";
-    const lastMatch = link.match(/[&?]page=(\d+)[^>]*>;\s*rel="last"/);
-    if (lastMatch) openPrs = parseInt(lastMatch[1], 10);
-  }
-
-  return {
-    openPrs,
-    openIssues: Math.max(0, openIssuesAndPrs - openPrs),
-    canPush,
   };
 }
 
@@ -362,7 +316,7 @@ export async function fetchWorkflowRuns(
 
 export interface FetchResult {
   runs: Map<string, WorkflowRun[]>;
-  stats: Map<string, RepoStats>;
+  canPush: Map<string, boolean>;
   errors: Map<string, string>;
   /** Branches discovered during this fetch (to persist to config) */
   discoveredBranches: Record<string, string>;
@@ -376,10 +330,11 @@ export interface FetchResult {
 
 /**
  * Fetch runs for repos in parallel, capped at API_CONCURRENCY.
- * In steady state, each repo costs 2 baseline counted API calls: one uncached
- * pulls.list request and one uncached actions/runs request. Each active run
- * adds one uncached check-suite request so status matches GitHub's web UI.
- * Repo metadata and active workflows use conditional requests.
+ * In steady state, each repo costs 1 baseline counted API call: one uncached
+ * actions/runs request. Each active run adds one uncached check-suite request
+ * so status matches GitHub's web UI. Repo metadata and active workflows use
+ * conditional requests. The panel only calls Actions and repository metadata
+ * endpoints; it never calls Pull requests or Issues APIs.
  * If maxRepos is set, only fetches that many repos (for budget throttling).
  */
 export async function fetchAllRuns(
@@ -391,7 +346,7 @@ export async function fetchAllRuns(
 ): Promise<FetchResult> {
   const limit = pLimit(API_CONCURRENCY);
   const runs = new Map<string, WorkflowRun[]>();
-  const stats = new Map<string, RepoStats>();
+  const canPush = new Map<string, boolean>();
   const errors = new Map<string, string>();
   const discoveredBranches: Record<string, string> = {};
   const workflowIds = new Map<string, Set<number>>();
@@ -417,17 +372,7 @@ export async function fetchAllRuns(
             discoveredBranches[fullName] = meta.defaultBranch;
           }
 
-          const [activeIds, repoStats] = await Promise.all([
-            fetchActiveWorkflowIds(octokit, owner, repo),
-            fetchRepoStats(
-              octokit,
-              owner,
-              repo,
-              meta.openIssuesAndPrs,
-              meta.canPush,
-            ),
-          ]);
-
+          const activeIds = await fetchActiveWorkflowIds(octokit, owner, repo);
           const result = await fetchWorkflowRuns(
             runsOctokit,
             owner,
@@ -435,7 +380,7 @@ export async function fetchAllRuns(
             activeIds,
           );
           runs.set(fullName, result);
-          stats.set(fullName, repoStats);
+          canPush.set(fullName, meta.canPush);
           workflowIds.set(fullName, activeIds);
         } catch (err) {
           errors.set(fullName, (err as Error).message);
@@ -444,7 +389,7 @@ export async function fetchAllRuns(
     ),
   );
 
-  return { runs, stats, errors, discoveredBranches, workflowIds };
+  return { runs, canPush, errors, discoveredBranches, workflowIds };
 }
 
 export async function fetchRateLimit(

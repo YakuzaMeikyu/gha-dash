@@ -1,17 +1,11 @@
 import { onMounted, onUnmounted, ref } from "vue";
 import type { WorkflowRun } from "../../types.js";
 
-export interface RepoStats {
-  openPrs: number;
-  openIssues: number;
-  canPush: boolean;
-}
-
 export interface RepoGroup {
   repo: string;
   runs: WorkflowRun[];
   error: string | null;
-  stats: RepoStats | null;
+  canPush: boolean;
 }
 
 export interface RateLimitInfo {

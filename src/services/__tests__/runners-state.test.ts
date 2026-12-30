@@ -44,7 +44,7 @@ function makeState(repo: string): AppState {
     etagCache: {} as AppState["etagCache"],
     username: "tester",
     cache: new Cache<never[]>(60),
-    repoStats: new Map(),
+    repoCanPush: new Map(),
     workflowIds: new Map(),
     rateLimit: null,
     runnersCache: null,
