@@ -3,6 +3,8 @@ import {
   AUTOSCALE_MAX_INTERVAL_SECONDS,
   AUTOSCALE_MIN_INTERVAL_SECONDS,
   poolLabels,
+  runnerBelongsToInstance,
+  runnerInstanceLabel,
   type AutoscaleConfig,
   type AutoscalePoolConfig,
   type RunnerPool,
@@ -162,6 +164,34 @@ export function countPoolJobs(
   return { queued, running };
 }
 
+export function scopeRunnerPool(
+  pool: RunnerPool | null,
+  instanceId: string,
+): RunnerPool | null {
+  if (!pool) return null;
+  const id = instanceId.trim();
+  if (!id) return pool;
+  const runners = pool.runners.filter((runner) =>
+    runnerBelongsToInstance(runner.labels, id),
+  );
+  let idle = 0;
+  let busy = 0;
+  let offline = 0;
+  for (const runner of runners) {
+    if (runner.status !== "online") offline++;
+    else if (runner.busy) busy++;
+    else idle++;
+  }
+  return {
+    label: pool.label,
+    total: runners.length,
+    idle,
+    busy,
+    offline,
+    runners,
+  };
+}
+
 export interface PoolPlanInput {
   config: AutoscalePoolConfig;
   jobs: ActiveJob[];
@@ -318,7 +348,9 @@ export function planPoolScale(input: PoolPlanInput): PoolPlan {
 export function buildScaleEnvironment(
   config: AutoscalePoolConfig,
   plan: PoolPlan,
+  instanceId = "",
 ): Record<string, string> {
+  const id = instanceId.trim();
   return {
     GHA_DASH_REPO: config.repo,
     GHA_DASH_POOL: config.label,
@@ -332,6 +364,12 @@ export function buildScaleEnvironment(
     GHA_DASH_ONLINE: String(plan.online),
     GHA_DASH_TOTAL: String(plan.total),
     GHA_DASH_REASON: plan.reason,
+    ...(id
+      ? {
+          GHA_DASH_INSTANCE_ID: id,
+          GHA_DASH_INSTANCE_LABEL: runnerInstanceLabel(id),
+        }
+      : {}),
   };
 }
 

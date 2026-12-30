@@ -19,6 +19,7 @@
 
 ### Fixes
 
+- **Per-machine runner capacity** — autoscaling now scopes runner counts, `min` and `max` to the panel's own machine instance: each installation persists a generated `instanceId` (or `GHA_DASH_INSTANCE_ID`), runners are labelled `gha-dash-instance-<instanceId>`, and scale commands receive `GHA_DASH_INSTANCE_ID`/`GHA_DASH_INSTANCE_LABEL`. The bundled scale script labels new runners and adopts existing local containers by adding the label, and it no longer counts, scales down or prunes runners registered by another machine.
 - **Queued vs running** — active runs now take their status from their latest jobs instead of GitHub's lagging run and check-suite aggregates: a run is **Running** (formerly "In progress") only while a job is in progress, and **Queued** while every unfinished job waits for a runner, consistently in the Actions list, run detail and Runner pools page.
 - **Actions-only panel** — refresh no longer calls Pull requests or Issues endpoints and repository headers drop the PR/issue counters, so a fine-grained token limited to Actions, runners and repository metadata loads the panel instead of failing; full refreshes now cost one counted request per repository.
 - **Hardened local actions and refreshes** — action routes require JSON, reject cross-origin requests and only act on watched repositories; legacy disk caches are normalised; runner refresh respects the rate-limit floor and latches admin-permission failures; job logs stream with bounded memory; run detail keeps polling after an action.

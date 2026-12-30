@@ -94,11 +94,15 @@ lore). Key points:
   `GET /api/workflows` every 30s. Reactive state means polls never destroy
   collapse/sort/filter state.
 - **Config**: `~/.config/gha-dash/config.json` stores selected repos, available
-  repos, cached branch names, rate limit settings, and autoscaling policies.
+  repos, cached branch names, rate limit settings, autoscaling policies, and
+  this machine's generated `instanceId`.
 - **Autoscaling**: `state.ts` reconciles each configured pool against queued and
   running jobs, and invokes the pool's `scaleCommand` with `GHA_DASH_*` state
-  variables. `dist/scale-pool.js` (from `src/scale-pool.ts`) talks to the Docker
-  Engine socket and GitHub API to start, stop and prune runner containers; see
+  variables. Capacity counts only runners labelled with this machine's
+  `gha-dash-instance-<instanceId>` label, so machines do not share runner
+  counts. `dist/scale-pool.js` (from `src/scale-pool.ts`) talks to the Docker
+  Engine socket and GitHub API to start, stop and prune this machine's runner
+  containers and adopts local containers by labelling their runners; see
   `docs/AUTOSCALING.md`.
 - **Disk cache**: `~/.config/gha-dash/cache.json` — restarts don't refetch.
 - **Security**: localhost by default (`GHA_DASH_HOST` overrides; the Docker image
@@ -166,8 +170,8 @@ fixture Docker Engine socket for scale-up, scale-down and prune.
 - **API route tests**: supertest against Express JSON API (routes.test.ts, routes-local.test.ts)
 - **YAML parsing**: all `on:` syntax variants for dispatch (dispatch.test.ts)
 - **State tests**: cache prune, delete, refresh-preserves-data (state.test.ts)
-- **Autoscaling tests**: policy parsing, scale planning, command env/timeout and reconcile state (autoscaler.test.ts, autoscaler-state.test.ts)
-- **Scale script tests**: config/env resolution, placeholder rendering, runner/container matching and Docker/GitHub clients (scalePool.test.ts)
+- **Autoscaling tests**: policy parsing, scale planning, instance scoping, command env/timeout and reconcile state (autoscaler.test.ts, autoscaler-state.test.ts)
+- **Scale script tests**: config/env resolution, instance label adoption, placeholder rendering, runner/container matching and Docker/GitHub clients (scalePool.test.ts)
 
 Config tests stub both `XDG_CONFIG_HOME` and `APPDATA` for cross-platform.
 

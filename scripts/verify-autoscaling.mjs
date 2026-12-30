@@ -277,7 +277,23 @@ async function main() {
   const scaleScript = join(tempDir, "scale.mjs");
   const configDir = join(tempDir, "config");
   const githubState = {
-    runners: [],
+    runners: [
+      {
+        id: 900,
+        name: "other-machine-runner",
+        os: "Linux",
+        status: "online",
+        busy: false,
+        ephemeral: false,
+        version: "1",
+        labels: [
+          { name: "self-hosted" },
+          { name: "linux" },
+          { name: "demo-ci" },
+          { name: "gha-dash-instance-other-machine" },
+        ],
+      },
+    ],
     deletedRunners: [],
     registrationTokenRequests: 0,
   };
@@ -390,6 +406,22 @@ async function main() {
       "pool label is passed to scale command",
     );
     check(scaledEnv.GHA_DASH_QUEUED === "1", "queued job count is reported");
+    check(
+      /^[0-9a-f]{8}$/.test(scaledEnv.GHA_DASH_INSTANCE_ID ?? ""),
+      "panel instance id is passed to scale command",
+    );
+    check(
+      scaledEnv.GHA_DASH_INSTANCE_LABEL ===
+        `gha-dash-instance-${scaledEnv.GHA_DASH_INSTANCE_ID}`,
+      "panel instance label is passed to scale command",
+    );
+    const savedConfig = JSON.parse(
+      await readFile(join(configDir, "config.json"), "utf-8"),
+    );
+    check(
+      savedConfig.instanceId === scaledEnv.GHA_DASH_INSTANCE_ID,
+      "panel instance id is persisted in config.json",
+    );
 
     const statusRes = await fetch(`${base}/api/autoscaling`);
     const statusBody = await statusRes.json();
@@ -460,7 +492,39 @@ async function main() {
       GHA_DASH_REPO: "demo/app",
       GHA_DASH_POOL: "wechat-push-deploy",
       GHA_DASH_DOCKER_SOCKET: dockerSocket,
+      GHA_DASH_INSTANCE_ID: "verify-machine",
     };
+    const ownInstanceLabel = {
+      name: "gha-dash-instance-verify-machine",
+    };
+    const foreignRunners = [
+      {
+        id: 201,
+        name: "foreign-runner-1",
+        status: "online",
+        busy: false,
+        labels: [
+          { name: "self-hosted" },
+          { name: "wechat-push-deploy" },
+          { name: "gha-dash-instance-other" },
+        ],
+      },
+      {
+        id: 202,
+        name: "foreign-runner-2",
+        status: "online",
+        busy: false,
+        labels: [
+          { name: "self-hosted" },
+          { name: "wechat-push-deploy" },
+          { name: "gha-dash-instance-other" },
+        ],
+      },
+    ];
+    githubState.runners = foreignRunners.map((runner) => ({
+      ...runner,
+      labels: [...runner.labels],
+    }));
     const runScale = async (action, target) => {
       const result = await runScaleScript(
         ["dist/scale-pool.js", "--config", scaleConfigPath],
@@ -482,6 +546,10 @@ async function main() {
     check(
       up.action === "scale-up" && up.target === 2,
       "bundled scale script reports scale-up target",
+    );
+    check(
+      up.online === 0 && up.started.length === 2,
+      "bundled scale script ignores runners owned by other machines",
     );
     check(
       fakeDocker.state.images.has("example/runner:1"),
@@ -509,7 +577,8 @@ async function main() {
         (entry) =>
           entry.env.REPO_URL === "https://github.com/demo/app" &&
           entry.env.RUNNER_TOKEN === "test-registration-token" &&
-          entry.env.RUNNER_LABELS === "wechat-push-deploy",
+          entry.env.RUNNER_LABELS ===
+            "wechat-push-deploy,gha-dash-instance-verify-machine",
       ),
       "bundled scale script renders runner registration environment",
     );
@@ -523,8 +592,13 @@ async function main() {
     const poolLabels = [
       { name: "self-hosted" },
       { name: "wechat-push-deploy" },
+      ownInstanceLabel,
     ];
     githubState.runners = [
+      ...foreignRunners.map((runner) => ({
+        ...runner,
+        labels: [...runner.labels],
+      })),
       {
         id: 101,
         name: busyContainer.labels["gha-dash.runner"],
@@ -554,9 +628,18 @@ async function main() {
       githubState.deletedRunners.includes(102),
       "bundled scale script deletes the removed runner registration",
     );
+    check(
+      !githubState.deletedRunners.includes(201) &&
+        !githubState.deletedRunners.includes(202),
+      "bundled scale script keeps other machines' runners",
+    );
 
     busyContainer.running = false;
     githubState.runners = [
+      ...foreignRunners.map((runner) => ({
+        ...runner,
+        labels: [...runner.labels],
+      })),
       {
         id: 101,
         name: busyContainer.labels["gha-dash.runner"],
@@ -607,6 +690,11 @@ async function main() {
     check(
       githubState.deletedRunners.includes(101),
       "bundled scale script deletes the offline runner registration",
+    );
+    check(
+      !githubState.deletedRunners.includes(201) &&
+        !githubState.deletedRunners.includes(202),
+      "bundled scale script leaves other machines' registrations",
     );
 
     console.log(

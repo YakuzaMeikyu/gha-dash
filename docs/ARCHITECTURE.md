@@ -75,12 +75,16 @@ client types, including `AppConfig`, `WorkflowRun`, `RunStatus`, and
 
 `src/services/jobs.ts` lists incomplete jobs from active workflow runs,
 `src/services/autoscaler.ts` validates policies, matches jobs to pool labels,
+scopes runner capacity to this machine's `gha-dash-instance-<instanceId>` label,
 plans scale actions and runs the configured scale command, and `src/state.ts`
 owns the reconcile loop, status cache and cooldown state. Policies live in
-`AppConfig.autoscale`; the Runners page edits them and shows status. The
-bundled `src/scale-pool.ts` (`dist/scale-pool.js`) and `src/services/scalePool.ts`
-implement a Docker Engine socket + GitHub API scale command that starts, stops
-and prunes runner containers. See [AUTOSCALING.md](AUTOSCALING.md).
+`AppConfig.autoscale`, the generated machine identity lives in
+`AppConfig.instanceId`, and the Runners page edits policies and shows status.
+The bundled `src/scale-pool.ts` (`dist/scale-pool.js`) and
+`src/services/scalePool.ts` implement a Docker Engine socket + GitHub API scale
+command that starts, stops and prunes this machine's runner containers and
+adopts existing local containers by adding the instance label. See
+[AUTOSCALING.md](AUTOSCALING.md).
 
 ## Frontend Architecture
 

@@ -37,16 +37,42 @@ Autoscaling is configured in the Runners page (**Edit policies**) or in
 | `pools[].repo`       | Watched repository (`owner/repo`).                                   |
 | `pools[].label`      | Runner pool label, matched case-insensitively against job labels.    |
 | `pools[].enabled`    | Per-pool switch. Disabled pools keep showing status but never scale. |
-| `pools[].min`        | Minimum online runners (target floor), 0–1000.                       |
-| `pools[].max`        | Maximum online runners (target ceiling), 0–1000.                     |
+| `pools[].min`        | Minimum online runners on this machine (target floor), 0–1000.       |
+| `pools[].max`        | Maximum online runners on this machine (target ceiling), 0–1000.     |
 | `idleTimeoutSeconds` | Delay before scaling down idle capacity or pruning offline runners.  |
 | `scaleCommand`       | Shell command that reconciles the pool to the requested target.      |
+
+## Per-machine capacity
+
+GitHub lists every self-hosted runner registered to a repository, whichever
+machine registered it. To keep `min`, `max` and the online capacity counts local
+to one machine, every panel installation owns a stable `instanceId` stored in
+`config.json` (generated on first start; set `GHA_DASH_INSTANCE_ID` to pin it,
+for example in `docker-compose.yml` or `.env`). Runners managed by that panel
+carry the label `gha-dash-instance-<instanceId>` (lowercase).
+
+- The autoscaler only counts runners labelled for this panel instance, so
+  another machine's runners never satisfy this machine's target, `min` or
+  `max`, and are never scaled down or pruned by this machine.
+- The `gha-dash-instance-*` label is bookkeeping only; it is hidden from the
+  Runners page pool grouping and does not change job matching.
+- The GitHub queue (`queued + running` jobs) is shared: each machine computes
+  its own target from the shared demand and its own `min`/`max`, and scales
+  only its own runners. With several machines watching the same pool, total
+  online capacity can exceed the shared demand and can reach the sum of their
+  maxima.
+- Scale commands receive `GHA_DASH_INSTANCE_ID` and
+  `GHA_DASH_INSTANCE_LABEL`; custom commands must register runners with that
+  label so the panel can count and scale them. The bundled Docker script does
+  this automatically and adopts unlabelled runners that have a local container
+  by adding the label through the GitHub API.
 
 Each reconcile cycle:
 
 1. Reads active workflow runs from GitHub and lists their incomplete jobs,
    grouped by the same custom pool labels used by the Runners page.
-2. Reads registered runners for the watched repositories (cached for 45s).
+2. Reads registered runners for the watched repositories (cached for 45s) and
+   keeps only runners labelled for this panel instance.
 3. Computes `target = clamp(queued + running, min, max)` for each enabled pool.
 4. Compares `target` with online capacity (`idle + busy`):
    - `online < target`: runs the scale command with action `scale-up`.
@@ -70,20 +96,22 @@ Windows, with a 60 second timeout. It inherits the server environment (so
 `GH_TOKEN` / `GITHUB_TOKEN` and `GITHUB_API_URL` are available when set) and
 receives these variables:
 
-| Variable           | Meaning                                        |
-| ------------------ | ---------------------------------------------- |
-| `GHA_DASH_REPO`    | Repository (`owner/repo`).                     |
-| `GHA_DASH_POOL`    | Pool label.                                    |
-| `GHA_DASH_ACTION`  | `scale-up`, `scale-down` or `prune`.           |
-| `GHA_DASH_TARGET`  | Desired number of online runners for the pool. |
-| `GHA_DASH_QUEUED`  | Queued jobs matching the pool.                 |
-| `GHA_DASH_RUNNING` | Running jobs matching the pool.                |
-| `GHA_DASH_IDLE`    | Idle online runners in the pool.               |
-| `GHA_DASH_BUSY`    | Busy online runners in the pool.               |
-| `GHA_DASH_OFFLINE` | Offline registered runners in the pool.        |
-| `GHA_DASH_ONLINE`  | `idle + busy`.                                 |
-| `GHA_DASH_TOTAL`   | All registered runners in the pool.            |
-| `GHA_DASH_REASON`  | Human-readable explanation of the decision.    |
+| Variable                  | Meaning                                                               |
+| ------------------------- | --------------------------------------------------------------------- |
+| `GHA_DASH_REPO`           | Repository (`owner/repo`).                                            |
+| `GHA_DASH_POOL`           | Pool label.                                                           |
+| `GHA_DASH_ACTION`         | `scale-up`, `scale-down` or `prune`.                                  |
+| `GHA_DASH_TARGET`         | Desired number of online runners for the pool.                        |
+| `GHA_DASH_QUEUED`         | Queued jobs matching the pool.                                        |
+| `GHA_DASH_RUNNING`        | Running jobs matching the pool.                                       |
+| `GHA_DASH_IDLE`           | Idle online runners in the pool.                                      |
+| `GHA_DASH_BUSY`           | Busy online runners in the pool.                                      |
+| `GHA_DASH_OFFLINE`        | Offline registered runners in the pool.                               |
+| `GHA_DASH_ONLINE`         | `idle + busy`.                                                        |
+| `GHA_DASH_TOTAL`          | All registered runners in the pool.                                   |
+| `GHA_DASH_REASON`         | Human-readable explanation of the decision.                           |
+| `GHA_DASH_INSTANCE_ID`    | This panel installation's runner instance id.                         |
+| `GHA_DASH_INSTANCE_LABEL` | Runner label marking this machine (`gha-dash-instance-<instanceId>`). |
 
 The command should be idempotent and reconcile reality to `GHA_DASH_TARGET`
 (for example: list containers labelled with the pool, remove extra idle or
@@ -100,19 +128,28 @@ reconciles one pool from the `GHA_DASH_*` variables above without the Docker
 CLI:
 
 - It reads the pool's registered runners from the GitHub API
-  (`GH_TOKEN`/`GITHUB_TOKEN`, `GITHUB_API_URL`) and local containers from the
-  Docker Engine API over `GHA_DASH_DOCKER_SOCKET` (default
+  (`GH_TOKEN`/`GITHUB_TOKEN`, `GITHUB_API_URL`), keeps only runners labelled
+  for the panel instance from `GHA_DASH_INSTANCE_ID`, and reads local
+  containers from the Docker Engine API over `GHA_DASH_DOCKER_SOCKET` (default
   `/var/run/docker.sock`; `\\.\pipe\docker_engine` on Windows; `DOCKER_HOST`
   with `unix://` or `npipe://` is also accepted).
+- New runner registrations include `gha-dash-instance-<instanceId>` in their
+  labels (through `{{labels}}` or the JIT config) in addition to the pool and
+  configured labels.
+- Existing local pool containers whose runner has no instance label yet are
+  adopted: the script adds this machine's instance label to that runner
+  through the GitHub API before counting it, so runners created before the
+  upgrade or through the Docker CLI are not duplicated or removed.
 - `scale-up` starts `GHA_DASH_TARGET - online` containers, labelled with
   `gha-dash.repo`, `gha-dash.pool` and `gha-dash.runner`, and pulls the image
   through the Docker API when it is missing locally. Stopped or unregistered
   pool containers are removed first.
 - `scale-down` removes idle local containers (newest first) and deletes their
   runner registrations while keeping busy runners. It fails without changing
-  anything when idle runners have no running local container.
-- `prune` removes stopped, offline or orphaned pool containers and deletes
-  offline runner registrations for the pool.
+  anything when idle runners have no running local container. Other machines'
+  runners are never counted or removed.
+- `prune` removes stopped, offline or orphaned local pool containers and
+  deletes offline runner registrations owned by this panel instance.
 - Existing containers are matched by the `gha-dash.runner` label or by a
   container name equal to the runner name, so containers created with the
   Docker CLI are adopted when their name matches a runner in the pool. Label
@@ -144,7 +181,7 @@ config file: `GHA_DASH_RUNNER_IMAGE`, `GHA_DASH_RUNNER_LABELS`,
 `GHA_DASH_RUNNER_NAME_PREFIX`, `GHA_DASH_RUNNER_ENV` (JSON object),
 `GHA_DASH_RUNNER_HOST_CONFIG` (JSON object), `GHA_DASH_RUNNER_REGISTRATION`,
 `GHA_DASH_RUNNER_GROUP_ID`, `GHA_DASH_DOCKER_SOCKET`, `DOCKER_HOST`,
-`GITHUB_API_URL` and `GITHUB_SERVER_URL`.
+`GHA_DASH_INSTANCE_ID`, `GITHUB_API_URL` and `GITHUB_SERVER_URL`.
 
 If CI jobs bind-mount paths from the runner work directory, add the matching
 host path to `hostConfig.Binds` or `hostConfig.Mounts`; the runner container
@@ -201,10 +238,17 @@ command action/target/time.
   registration contract. The default configuration targets
   `myoung34/github-runner` with a registration token.
 - The script only stops idle runners that have a running local container;
-  runners registered from another machine cannot be scaled down and make the
-  scale-down command fail without changes.
-- Autoscaling needs repository admin access to list runners, plus Actions read
-  access for runs and jobs. See
+  runners registered from another machine are outside this panel's instance and
+  are ignored. Custom scale commands must apply `GHA_DASH_INSTANCE_LABEL` to
+  their runners to be counted.
+- The GitHub queue is shared across machines running the same pool; each machine
+  independently applies its own `min`/`max` to that demand, so total online
+  capacity can exceed the queued/running job count.
+- Pre-upgrade runners whose containers no longer exist keep their old
+  unlabelled registration until removed manually or adopted; runners with a
+  local container are adopted automatically on the next scale command.
+- Autoscaling needs repository admin access to list runners and add runner
+  labels, plus Actions read access for runs and jobs. See
   [token permissions](LOCAL-CI.md#token-permissions).
 - Last-action status is in memory; restarting the panel clears it. Policy
-  configuration persists in `config.json`.
+  configuration and the machine instance id persist in `config.json`.

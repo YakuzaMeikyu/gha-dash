@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import {
   type CacheEntry,
   defaultAutoscaleConfig,
   defaultConfig,
+  RUNNER_INSTANCE_ID_PATTERN,
 } from "../types.js";
 
 export function getConfigDir(): string {
@@ -45,6 +47,14 @@ function envPositiveInt(name: string): number | null {
   if (!raw) return null;
   const value = Number(raw);
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
+}
+
+export function isValidInstanceId(value: string): boolean {
+  return RUNNER_INSTANCE_ID_PATTERN.test(value);
+}
+
+export function createInstanceId(): string {
+  return randomBytes(4).toString("hex");
 }
 
 function configPath(): string {
@@ -93,6 +103,15 @@ export async function readConfig(): Promise<AppConfig> {
   if (repos) config.repos = repos;
   const refreshInterval = envPositiveInt("GHA_DASH_REFRESH_INTERVAL");
   if (refreshInterval) config.refreshInterval = refreshInterval;
+  const envInstanceId = process.env.GHA_DASH_INSTANCE_ID?.trim();
+  if (envInstanceId && isValidInstanceId(envInstanceId)) {
+    config.instanceId = envInstanceId;
+  } else if (
+    typeof config.instanceId !== "string" ||
+    !isValidInstanceId(config.instanceId)
+  ) {
+    config.instanceId = "";
+  }
 
   return config;
 }

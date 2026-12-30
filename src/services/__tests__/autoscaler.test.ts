@@ -2,7 +2,11 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { AutoscalePoolConfig, RunnerPool } from "../../types.js";
+import type {
+  AutoscalePoolConfig,
+  RunnerInfo,
+  RunnerPool,
+} from "../../types.js";
 import { defaultAutoscaleConfig } from "../../types.js";
 import {
   buildPoolKey,
@@ -12,6 +16,7 @@ import {
   parseAutoscaleConfig,
   planPoolScale,
   runScaleCommand,
+  scopeRunnerPool,
 } from "../autoscaler.js";
 import type { ActiveJob } from "../jobs.js";
 
@@ -33,6 +38,24 @@ function runnerPool(overrides: Partial<RunnerPool> = {}): RunnerPool {
     busy: 0,
     offline: 0,
     runners: [],
+    ...overrides,
+  };
+}
+
+function runnerInfo(
+  id: number,
+  labels: string[],
+  overrides: Partial<RunnerInfo> = {},
+): RunnerInfo {
+  return {
+    id,
+    name: `runner-${id}`,
+    os: "Linux",
+    status: "online",
+    busy: false,
+    ephemeral: false,
+    version: null,
+    labels,
     ...overrides,
   };
 }
@@ -179,6 +202,50 @@ describe("pool job matching", () => {
     expect(buildPoolKey("Owner/Repo", "CI-Checks")).toBe(
       "owner/repo:ci-checks",
     );
+  });
+});
+
+describe("scopeRunnerPool", () => {
+  it("counts only runners labelled for this machine instance", () => {
+    const pool = runnerPool({
+      total: 4,
+      runners: [
+        runnerInfo(1, [
+          "self-hosted",
+          "ci-checks",
+          "gha-dash-instance-machine-a",
+        ]),
+        runnerInfo(
+          2,
+          ["self-hosted", "ci-checks", "gha-dash-instance-machine-a"],
+          { busy: true },
+        ),
+        runnerInfo(3, [
+          "self-hosted",
+          "ci-checks",
+          "gha-dash-instance-machine-b",
+        ]),
+        runnerInfo(4, ["self-hosted", "ci-checks"], { status: "offline" }),
+      ],
+    });
+    const scoped = scopeRunnerPool(pool, "machine-a");
+    expect(scoped).toMatchObject({
+      label: "ci-checks",
+      total: 2,
+      idle: 1,
+      busy: 1,
+      offline: 0,
+    });
+    expect(scoped?.runners.map((runner) => runner.id)).toEqual([1, 2]);
+  });
+
+  it("leaves the pool unchanged without an instance id", () => {
+    const pool = runnerPool({
+      total: 1,
+      runners: [runnerInfo(1, ["self-hosted", "ci-checks"])],
+    });
+    expect(scopeRunnerPool(pool, "")).toBe(pool);
+    expect(scopeRunnerPool(null, "machine-a")).toBeNull();
   });
 });
 
@@ -372,7 +439,7 @@ describe("scale command", () => {
       overSince: null,
       cooldownUntil: null,
     });
-    const env = buildScaleEnvironment(config, plan);
+    const env = buildScaleEnvironment(config, plan, "machine-a");
     const result = await runScaleCommand(`node "${script}" "${output}"`, env);
     expect(result.ok).toBe(true);
     expect(result.exitCode).toBe(0);
@@ -384,6 +451,10 @@ describe("scale command", () => {
     expect(captured.GHA_DASH_QUEUED).toBe("1");
     expect(captured.GHA_DASH_RUNNING).toBe("1");
     expect(captured.GHA_DASH_ONLINE).toBe("1");
+    expect(captured.GHA_DASH_INSTANCE_ID).toBe("machine-a");
+    expect(captured.GHA_DASH_INSTANCE_LABEL).toBe(
+      "gha-dash-instance-machine-a",
+    );
   });
 
   it("reports non-zero exit codes and timeouts without leaking output", async () => {

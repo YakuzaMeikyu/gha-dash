@@ -4,6 +4,7 @@ import {
   defaultConfig,
   type AutoscaleConfig,
   type AutoscalePoolConfig,
+  type RunnerInfo,
   type RunnerPool,
   type RunnersResponse,
 } from "../../types.js";
@@ -116,6 +117,24 @@ function pool(overrides: Partial<RunnerPool> = {}): RunnerPool {
   };
 }
 
+function runnerInfo(
+  id: number,
+  labels: string[],
+  overrides: Partial<RunnerInfo> = {},
+): RunnerInfo {
+  return {
+    id,
+    name: `runner-${id}`,
+    os: "Linux",
+    status: "online",
+    busy: false,
+    ephemeral: false,
+    version: null,
+    labels,
+    ...overrides,
+  };
+}
+
 function job(id: number, status: string): ActiveJob {
   return {
     id,
@@ -184,6 +203,59 @@ describe("autoscaling reconcile", () => {
     expect(second.pools[0].action).toBe("hold");
     expect(second.pools[0].reason).toContain("register");
     expect(getAutoscaleStatus()).toEqual(second);
+  });
+
+  it("counts only this machine's runners when planning capacity", async () => {
+    const state = makeState(autoscaleConfig());
+    state.config.instanceId = "machine-a";
+    __setStateForTests(state);
+    mocks.fetchActiveJobsForRepo.mockResolvedValue([
+      job(1, "queued"),
+      job(2, "queued"),
+    ]);
+    mocks.fetchRunnersForRepos.mockResolvedValue(
+      runnersResponse([
+        pool({
+          total: 3,
+          idle: 3,
+          runners: [
+            runnerInfo(1, [
+              "self-hosted",
+              "ci-checks",
+              "gha-dash-instance-machine-a",
+            ]),
+            runnerInfo(2, [
+              "self-hosted",
+              "ci-checks",
+              "gha-dash-instance-machine-b",
+            ]),
+            runnerInfo(3, [
+              "self-hosted",
+              "ci-checks",
+              "gha-dash-instance-machine-b",
+            ]),
+          ],
+        }),
+      ]),
+    );
+
+    const status = await reconcileAutoscaling();
+
+    expect(status.pools[0]).toMatchObject({
+      action: "scale-up",
+      target: 2,
+      online: 1,
+      idle: 1,
+      total: 1,
+      queued: 2,
+    });
+    expect(mocks.runScaleCommand).toHaveBeenCalledTimes(1);
+    expect(mocks.runScaleCommand.mock.calls[0][1]).toMatchObject({
+      GHA_DASH_INSTANCE_ID: "machine-a",
+      GHA_DASH_INSTANCE_LABEL: "gha-dash-instance-machine-a",
+      GHA_DASH_ONLINE: "1",
+      GHA_DASH_TARGET: "2",
+    });
   });
 
   it("waits for the idle timeout, then scales down idle capacity", async () => {

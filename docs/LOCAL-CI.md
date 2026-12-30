@@ -49,10 +49,13 @@ queued and running jobs with matching labels, computes a target between `min`
 and `max`, and runs the pool's `scaleCommand` with the target and current
 counts in `GHA_DASH_*` environment variables. The command is responsible for
 starting/stopping runner containers (for example JIT or ephemeral runners).
-The built-in `dist/scale-pool.js` does this through the Docker Engine socket and
-GitHub API using a JSON config file; see
-[AUTOSCALING.md](AUTOSCALING.md) for the policy model, environment contract,
-config reference and examples.
+Capacity counts and `min`/`max` are scoped to the panel's own machine instance:
+runners carry a `gha-dash-instance-<instanceId>` label, so several machines can
+watch the same pool without sharing runner counts. The built-in
+`dist/scale-pool.js` does this through the Docker Engine socket and GitHub API
+using a JSON config file; see [AUTOSCALING.md](AUTOSCALING.md) for the policy
+model, per-machine instance scope, environment contract, config reference and
+examples.
 
 Because the panel reads standard GitHub runner registrations, it works with any
 pool implementation: warm containers, JIT ephemeral runners, scale sets, or

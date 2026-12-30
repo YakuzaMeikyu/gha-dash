@@ -5,9 +5,15 @@ import {
   buildScaleEnvironment,
   planPoolScale,
   runScaleCommand,
+  scopeRunnerPool,
 } from "./services/autoscaler.js";
 import { Cache } from "./services/cache.js";
-import { envRepos, readConfig, writeConfig } from "./services/config.js";
+import {
+  createInstanceId,
+  envRepos,
+  readConfig,
+  writeConfig,
+} from "./services/config.js";
 import { EtagCache, installEtagHook } from "./services/etagCache.js";
 import {
   createOctokit,
@@ -85,6 +91,10 @@ export async function initAppState(): Promise<AppState> {
 
   const { data: user } = await octokit.users.getAuthenticated();
   const config = await readConfig();
+  if (!config.instanceId) {
+    config.instanceId = createInstanceId();
+    await writeConfig(config);
+  }
   const pinnedRepos = envRepos();
   if (pinnedRepos) {
     config.availableRepos = Array.from(
@@ -781,10 +791,12 @@ async function doReconcileAutoscaling(): Promise<AutoscaleStatus> {
       const key = buildPoolKey(poolConfig.repo, poolConfig.label);
       const runtime = getAutoscaleRuntime(key);
       const repoRunners = runnersByRepo.get(poolConfig.repo);
-      const runnerPool =
+      const runnerPool = scopeRunnerPool(
         repoRunners?.pools.find(
           (pool) => pool.label.toLowerCase() === poolConfig.label.toLowerCase(),
-        ) ?? null;
+        ) ?? null,
+        current.config.instanceId,
+      );
       const runnerError = repoRunners
         ? repoRunners.error
         : "Repository is not in the watched runner list";
@@ -821,7 +833,7 @@ async function doReconcileAutoscaling(): Promise<AutoscaleStatus> {
       if (execute) {
         const result = await runScaleCommand(
           poolConfig.scaleCommand,
-          buildScaleEnvironment(poolConfig, plan),
+          buildScaleEnvironment(poolConfig, plan, current.config.instanceId),
         );
         const at = new Date().toISOString();
         runtime.lastActionAt = at;

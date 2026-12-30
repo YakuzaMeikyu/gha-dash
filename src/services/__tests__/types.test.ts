@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
-import type { WorkflowRun } from "../../types.js";
+import type { RunnerInfo, WorkflowRun } from "../../types.js";
 import {
   displayStatus,
   formatDuration,
   formatStatusLabel,
+  groupRunnersIntoPools,
   normalizeCachedRun,
+  poolLabels,
   relativeTime,
   resolveRunStatus,
   runIdFromHtmlUrl,
+  runnerBelongsToInstance,
+  runnerInstanceLabel,
 } from "../../types.js";
 
 describe("formatDuration", () => {
@@ -190,5 +194,66 @@ describe("legacy cache normalization", () => {
       htmlUrl: "https://github.com/owner/repo/actions",
     });
     expect(normalized.runId).toBe(0);
+  });
+});
+
+describe("runner instance labels", () => {
+  function runner(id: number, labels: string[]): RunnerInfo {
+    return {
+      id,
+      name: `runner-${id}`,
+      os: "Linux",
+      status: "online",
+      busy: false,
+      ephemeral: false,
+      version: null,
+      labels,
+    };
+  }
+
+  it("builds a normalized instance label and matches runners by it", () => {
+    expect(runnerInstanceLabel("Machine-A")).toBe(
+      "gha-dash-instance-machine-a",
+    );
+    expect(
+      runnerBelongsToInstance(
+        ["self-hosted", "CI", "gha-dash-instance-machine-a"],
+        "machine-a",
+      ),
+    ).toBe(true);
+    expect(
+      runnerBelongsToInstance(
+        ["self-hosted", "CI", "gha-dash-instance-machine-b"],
+        "machine-a",
+      ),
+    ).toBe(false);
+    expect(runnerBelongsToInstance(["self-hosted", "CI"], "")).toBe(true);
+  });
+
+  it("keeps instance labels out of runner pool grouping", () => {
+    expect(
+      poolLabels([
+        "self-hosted",
+        "linux",
+        "gha-dash-instance-machine-a",
+        "CI-Checks",
+      ]),
+    ).toEqual(["CI-Checks"]);
+    expect(
+      groupRunnersIntoPools([
+        runner(1, [
+          "self-hosted",
+          "linux",
+          "ci-checks",
+          "gha-dash-instance-machine-a",
+        ]),
+        runner(2, [
+          "self-hosted",
+          "linux",
+          "ci-checks",
+          "gha-dash-instance-machine-b",
+        ]),
+      ]).pools.map((pool) => pool.label),
+    ).toEqual(["ci-checks"]);
   });
 });

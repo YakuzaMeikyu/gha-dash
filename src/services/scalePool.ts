@@ -1,4 +1,10 @@
 import { request as httpRequest } from "node:http";
+import {
+  isRunnerInstanceLabel,
+  RUNNER_INSTANCE_ID_PATTERN,
+  runnerBelongsToInstance,
+  runnerInstanceLabel,
+} from "../types.js";
 
 export type ScalePoolAction = "scale-up" | "scale-down" | "prune" | "hold";
 export type RegistrationMode = "token" | "jit";
@@ -63,6 +69,7 @@ export interface ScalePoolSettings {
   registration: RegistrationMode;
   runnerNamePrefix: string;
   labels: string[];
+  instanceId: string;
   runnerEnv: Record<string, string>;
   hostConfig: Record<string, unknown>;
   dockerSocket: string;
@@ -97,6 +104,7 @@ export interface CreateContainerRequest {
 
 export interface GitHubClient {
   listRunners(repo: string): Promise<PoolRunner[]>;
+  addLabels(repo: string, runnerId: number, labels: string[]): Promise<void>;
   createRegistrationToken(repo: string): Promise<string>;
   createJitConfig(
     repo: string,
@@ -480,6 +488,13 @@ export function resolveScalePoolSettings(
     throw new Error("GHA_DASH_RUNNER_REGISTRATION must be token or jit");
   }
   const envRunnerGroupId = parseIntEnv(env, "GHA_DASH_RUNNER_GROUP_ID");
+  const envInstanceId = envValue(env, "GHA_DASH_INSTANCE_ID");
+  if (envInstanceId && !RUNNER_INSTANCE_ID_PATTERN.test(envInstanceId)) {
+    throw new Error(
+      "GHA_DASH_INSTANCE_ID must use letters, digits, dot, dash or underscore and be at most 32 characters",
+    );
+  }
+  const instanceId = envInstanceId ?? "";
 
   const runnerImage = envImage ?? merged.runnerImage ?? DEFAULT_RUNNER_IMAGE;
   const registration =
@@ -493,7 +508,10 @@ export function resolveScalePoolSettings(
       "runnerNamePrefix must use letters, digits, dot, dash or underscore",
     );
   }
-  const labels = withPoolLabel(envLabels ?? merged.labels ?? [], pool);
+  const poolLabels = withPoolLabel(envLabels ?? merged.labels ?? [], pool);
+  const labels = instanceId
+    ? withPoolLabel(poolLabels, runnerInstanceLabel(instanceId))
+    : poolLabels;
   const baseRunnerEnv =
     poolOverrides.runnerEnv ?? file.defaults.runnerEnv ?? DEFAULT_RUNNER_ENV;
   const runnerEnv = envRunnerEnv
@@ -526,6 +544,7 @@ export function resolveScalePoolSettings(
     registration,
     runnerNamePrefix,
     labels,
+    instanceId,
     runnerEnv,
     hostConfig,
     dockerSocket,
@@ -715,6 +734,19 @@ export function createGitHubClient(options: {
         }
       }
       return runners;
+    },
+    async addLabels(
+      repo: string,
+      runnerId: number,
+      labels: string[],
+    ): Promise<void> {
+      await githubRequest(
+        apiUrl,
+        token,
+        "POST",
+        `/repos/${repo}/actions/runners/${runnerId}/labels`,
+        { labels },
+      );
     },
     async createRegistrationToken(repo: string): Promise<string> {
       const payload = await githubRequest(
@@ -1026,24 +1058,52 @@ async function reconcilePoolScaleInternal(
 ): Promise<ScalePoolResult> {
   const { repo, pool, action, target, settings, github, docker } = input;
   const runners = await github.listRunners(repo);
-  const poolRunners = runners.filter((runner) =>
+  const allPoolRunners = runners.filter((runner) =>
     poolRunnerLabels(runner, pool),
   );
-  const onlineRunners = poolRunners.filter(
-    (runner) => runner.status === "online",
-  );
   const containers = await docker.listContainers();
-  const poolRunnerNames = new Set(
-    poolRunners.map((runner) => normalized(runner.name)),
+  const allPoolRunnerNames = new Set(
+    allPoolRunners.map((runner) => normalized(runner.name)),
   );
   const poolContainers = containers
     .map((container) =>
-      matchPoolContainer(container, repo, pool, poolRunnerNames),
+      matchPoolContainer(container, repo, pool, allPoolRunnerNames),
     )
     .filter(
       (entry): entry is { container: PoolContainer; runnerName: string } =>
         entry !== null,
     );
+  const instanceId = settings.instanceId.trim();
+  if (instanceId) {
+    const instanceLabel = runnerInstanceLabel(instanceId);
+    const localRunnerNames = new Set(
+      poolContainers.map((entry) => normalized(entry.runnerName)),
+    );
+    for (const runner of allPoolRunners) {
+      if (!localRunnerNames.has(normalized(runner.name))) continue;
+      if (runner.labels.some(isRunnerInstanceLabel)) continue;
+      await github.addLabels(repo, runner.id, [instanceLabel]);
+      runner.labels = [...runner.labels, instanceLabel];
+    }
+  }
+  const poolRunners = instanceId
+    ? allPoolRunners.filter((runner) =>
+        runnerBelongsToInstance(runner.labels, instanceId),
+      )
+    : allPoolRunners;
+  const allRunnersByName = new Map<string, PoolRunner>();
+  for (const runner of allPoolRunners) {
+    allRunnersByName.set(normalized(runner.name), runner);
+  }
+  const localPoolContainers = poolContainers.filter((entry) => {
+    const runner = allRunnersByName.get(normalized(entry.runnerName));
+    if (!runner || !instanceId) return true;
+    if (runnerBelongsToInstance(runner.labels, instanceId)) return true;
+    return !runner.labels.some(isRunnerInstanceLabel);
+  });
+  const onlineRunners = poolRunners.filter(
+    (runner) => runner.status === "online",
+  );
   const result: ScalePoolResult = {
     action,
     target,
@@ -1064,7 +1124,7 @@ async function reconcilePoolScaleInternal(
   };
 
   if (action === "prune") {
-    for (const entry of poolContainers) {
+    for (const entry of localPoolContainers) {
       const runner = runnersByName.get(normalized(entry.runnerName));
       const stale =
         !entry.container.running || !runner || runner.status !== "online";
@@ -1089,7 +1149,7 @@ async function reconcilePoolScaleInternal(
       );
     }
     const containerByRunner = new Map<string, PoolContainer>();
-    for (const entry of poolContainers) {
+    for (const entry of localPoolContainers) {
       if (!entry.container.running) continue;
       const key = normalized(entry.runnerName);
       const existing = containerByRunner.get(key);
@@ -1125,7 +1185,7 @@ async function reconcilePoolScaleInternal(
   }
 
   if (action === "scale-up") {
-    for (const entry of poolContainers) {
+    for (const entry of localPoolContainers) {
       const runner = runnersByName.get(normalized(entry.runnerName));
       const stale = !entry.container.running || !runner;
       if (stale) await removeLocal(entry.container);
@@ -1151,7 +1211,9 @@ async function reconcilePoolScaleInternal(
       ? await github.createRegistrationToken(repo)
       : "";
     const usedNames = new Set<string>();
-    for (const runner of poolRunners) usedNames.add(normalized(runner.name));
+    for (const runner of allPoolRunners) {
+      usedNames.add(normalized(runner.name));
+    }
     for (const container of containers) {
       usedNames.add(normalized(container.name));
     }

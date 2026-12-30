@@ -45,8 +45,8 @@ the UI or through environment variables.
 - **Autoscaling** — per-pool policies watch queued jobs, compute a target
   runner count between min and max, and run a configurable scale command; the
   built-in `dist/scale-pool.js` starts and stops runner containers through the
-  Docker socket (or bring your own command); see
-  [docs/AUTOSCALING.md](docs/AUTOSCALING.md)
+  Docker socket (or bring your own command), and each machine counts only its
+  own runners; see [docs/AUTOSCALING.md](docs/AUTOSCALING.md)
 - Trigger `workflow_dispatch` workflows with typed input forms
 - Dark mode (automatic via OS preference)
 - Works immediately — discovers your repos on first run, no config needed
@@ -90,6 +90,7 @@ different directory.
 | `hiddenWorkflows` | `["dependabot"]` | Hide workflows whose name contains any of these.           |
 | `port`            | `3131`           | Server port.                                               |
 | `autoscale`       | disabled         | Per-pool autoscaling policies and scale commands.          |
+| `instanceId`      | generated        | This machine's autoscaling runner identity.                |
 
 Use the Settings page to add/remove repos and configure options interactively.
 Configure autoscaling policies on the Runners page; see
@@ -106,6 +107,7 @@ Environment variables (useful for local deployments and containers):
 | `GHA_DASH_HOST`             | Bind address (default `127.0.0.1`; Docker image uses `0.0.0.0`) |
 | `GHA_DASH_PORT`             | Server port unless `--port` is passed                           |
 | `GHA_DASH_REFRESH_INTERVAL` | Seconds between full refreshes, overriding config               |
+| `GHA_DASH_INSTANCE_ID`      | Pin this machine's autoscaling runner instance id               |
 | `GITHUB_API_URL`            | REST base URL (default `https://api.github.com`, e.g. GHES)     |
 
 Example:
@@ -221,6 +223,7 @@ running `docker compose`:
 | `GHA_DASH_HOST`             | `0.0.0.0`         | Bind address inside the container                            |
 | `GHA_DASH_CONFIG_DIR`       | `/data`           | Directory for `config.json` and `cache.json`                 |
 | `GHA_DASH_SCALE_CONFIG`     | unset             | Scale script config path (autoscaling override sets it)      |
+| `GHA_DASH_INSTANCE_ID`      | unset             | Pin this machine's autoscaling runner instance id            |
 | `DOCKER_GID`                | unset             | Supplementary group ID for Docker socket access              |
 
 `NODE_IMAGE` (build argument, default `node:26-alpine`) overrides the base image
