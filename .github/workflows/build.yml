@@ -122,12 +122,17 @@ jobs:
         run: docker run --rm gha-dash:local --version
 
       - name: Smoke-test the container HTTP service
-        env:
-          GITHUB_API_URL: http://host.docker.internal:9999
         run: |
-          node -e "require('node:http').createServer((request, response) => { response.setHeader('content-type', 'application/json'); response.end(request.url === '/user' ? JSON.stringify({ login: 'smoke' }) : '{}'); }).listen(9999, '0.0.0.0')" &
-          docker compose up -d
-          trap 'docker compose logs; docker compose down -v' EXIT
+          cat > /tmp/smoke-compose.yml <<'EOF'
+          services:
+            gha-dash:
+              environment:
+                GITHUB_API_URL: http://host.docker.internal:9999
+          EOF
+          node -e "require('node:http').createServer((request, response) => { const path = new URL(request.url, 'http://localhost').pathname; response.setHeader('content-type', 'application/json'); response.end(path === '/user' ? JSON.stringify({ login: 'smoke' }) : path === '/user/orgs' || path === '/user/repos' ? '[]' : path === '/rate_limit' ? JSON.stringify({ rate: { limit: 5000, remaining: 4999 } }) : '{}'); }).listen(9999, '0.0.0.0')" &
+          compose="docker compose -f docker-compose.yml -f /tmp/smoke-compose.yml"
+          $compose up -d
+          trap '$compose logs; $compose down -v' EXIT
           for attempt in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:3131/ | grep -q "gha-dash"; then
               exit 0

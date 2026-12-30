@@ -154,11 +154,12 @@ container mode) and with Docker Engine on macOS/Linux.
 
 ```bash
 docker build -t gha-dash .
-docker run -d --name gha-dash --restart unless-stopped -p 127.0.0.1:3131:3131 -e GH_TOKEN=<token> -e GHA_DASH_REPOS=owner/repo -v gha-dash-data:/data gha-dash
+docker run -d --name gha-dash --restart unless-stopped -p 127.0.0.1:3131:3131 -e GH_TOKEN=YOUR_TOKEN -e GHA_DASH_REPOS=owner/repo -v gha-dash-data:/data gha-dash
 ```
 
-The same single-line command works in PowerShell and in bash/zsh. Prefer the
-named volume over a Windows bind mount so the container user owns `/data`.
+The same single-line command works in PowerShell and in bash/zsh after
+replacing `YOUR_TOKEN`. Prefer the named volume over a Windows bind mount so the
+container user owns `/data`.
 
 ### Updating, logs and removal
 
