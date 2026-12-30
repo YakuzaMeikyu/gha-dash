@@ -35,12 +35,27 @@ class FakeGitHub implements GitHubClient {
     runnerGroupId: number;
   }> = [];
   deleted: Array<{ repo: string; runnerId: number }> = [];
+  labeled: Array<{ repo: string; runnerId: number; labels: string[] }> = [];
 
   async listRunners(): Promise<PoolRunner[]> {
     return this.runners.map((runner) => ({
       ...runner,
       labels: [...runner.labels],
     }));
+  }
+
+  async addLabels(
+    repo: string,
+    runnerId: number,
+    labels: string[],
+  ): Promise<void> {
+    this.labeled.push({ repo, runnerId, labels: [...labels] });
+    const runner = this.runners.find((entry) => entry.id === runnerId);
+    if (runner) {
+      for (const label of labels) {
+        if (!runner.labels.includes(label)) runner.labels.push(label);
+      }
+    }
   }
 
   async createRegistrationToken(repo: string): Promise<string> {
@@ -117,6 +132,7 @@ function settings(
     registration: "token",
     runnerNamePrefix: "gha-runner",
     labels: ["demo-ci"],
+    instanceId: "",
     runnerEnv: {
       REPO_URL: "{{repoUrl}}",
       RUNNER_TOKEN: "{{token}}",
@@ -347,6 +363,18 @@ describe("scale pool configuration", () => {
     expect(resolved.githubApiUrl).toBe("http://127.0.0.1:9000/api/v3");
     expect(resolved.githubServerUrl).toBe("https://ghe.example");
     expect(resolved.runnerGroupId).toBe(4);
+    expect(resolved.instanceId).toBe("");
+  });
+
+  it("adds the panel instance label when GHA_DASH_INSTANCE_ID is set", () => {
+    const resolved = resolveScalePoolSettings({
+      env: { GHA_DASH_INSTANCE_ID: "Machine-A" },
+      platform: "linux",
+      pool: "demo-ci",
+    });
+    expect(resolved.instanceId).toBe("Machine-A");
+    expect(resolved.labels).toEqual(["demo-ci", "gha-dash-instance-machine-a"]);
+    expect(resolved.labels).not.toContain("Machine-A");
   });
 
   it("uses platform defaults and docker host sockets", () => {
@@ -421,6 +449,13 @@ describe("scale pool configuration", () => {
         pool: "demo-ci",
       }),
     ).toThrow("positive integer");
+    expect(() =>
+      resolveScalePoolSettings({
+        env: { GHA_DASH_INSTANCE_ID: "bad instance!" },
+        platform: "linux",
+        pool: "demo-ci",
+      }),
+    ).toThrow("GHA_DASH_INSTANCE_ID");
   });
 });
 
@@ -542,6 +577,90 @@ describe("reconcilePoolScale", () => {
     expect(result).toMatchObject({ online: 2, started: [] });
     expect(docker.created).toEqual([]);
     expect(github.tokenRequests).toEqual([]);
+  });
+
+  it("ignores pool runners registered by other machine instances", async () => {
+    const github = new FakeGitHub();
+    const docker = new FakeDocker();
+    github.runners = [
+      poolRunner(1, "machine-b-runner-1", {
+        labels: ["self-hosted", "demo-ci", "gha-dash-instance-machine-b"],
+      }),
+      poolRunner(2, "machine-b-runner-2", {
+        labels: ["self-hosted", "demo-ci", "gha-dash-instance-machine-b"],
+      }),
+    ];
+    const instanceSettings = settings({
+      instanceId: "machine-a",
+      labels: ["demo-ci", "gha-dash-instance-machine-a"],
+    });
+    const result = await reconcilePoolScale({
+      ...baseInput(github, docker),
+      action: "scale-up",
+      target: 2,
+      settings: instanceSettings,
+    });
+    expect(result).toMatchObject({ online: 0, target: 2 });
+    expect(result.started).toHaveLength(2);
+    expect(docker.created).toHaveLength(2);
+    expect(docker.created[0]?.env.RUNNER_LABELS).toBe(
+      "demo-ci,gha-dash-instance-machine-a",
+    );
+    expect(github.labeled).toEqual([]);
+  });
+
+  it("adopts local unlabeled runners for this machine instance", async () => {
+    const github = new FakeGitHub();
+    const docker = new FakeDocker();
+    github.runners = [poolRunner(5, "legacy-runner")];
+    docker.containers = [poolContainer("legacy-container", "legacy-runner")];
+    const result = await reconcilePoolScale({
+      ...baseInput(github, docker),
+      action: "scale-up",
+      target: 1,
+      settings: settings({
+        instanceId: "machine-a",
+        labels: ["demo-ci", "gha-dash-instance-machine-a"],
+      }),
+    });
+    expect(github.labeled).toEqual([
+      {
+        repo: "demo/app",
+        runnerId: 5,
+        labels: ["gha-dash-instance-machine-a"],
+      },
+    ]);
+    expect(result).toMatchObject({ online: 1, started: [] });
+    expect(docker.created).toEqual([]);
+    expect(docker.containers.map((entry) => entry.id)).toEqual([
+      "legacy-container",
+    ]);
+  });
+
+  it("leaves another instance's local runner containers untouched", async () => {
+    const github = new FakeGitHub();
+    const docker = new FakeDocker();
+    github.runners = [
+      poolRunner(6, "other-instance-runner", {
+        labels: ["self-hosted", "demo-ci", "gha-dash-instance-machine-b"],
+      }),
+    ];
+    docker.containers = [
+      poolContainer("other-container", "other-instance-runner"),
+    ];
+    const result = await reconcilePoolScale({
+      ...baseInput(github, docker),
+      action: "prune",
+      target: 0,
+      settings: settings({
+        instanceId: "machine-a",
+        labels: ["demo-ci", "gha-dash-instance-machine-a"],
+      }),
+    });
+    expect(result.removed).toEqual([]);
+    expect(result.prunedRunners).toBe(0);
+    expect(docker.removed).toEqual([]);
+    expect(github.deleted).toEqual([]);
   });
 
   it("uses JIT configs when registration is jit", async () => {
@@ -844,6 +963,23 @@ describe("createGitHubClient", () => {
         return;
       }
       if (
+        url.pathname === "/repos/demo/app/actions/runners/3/labels" &&
+        request.method === "POST"
+      ) {
+        response.statusCode = 200;
+        response.end(
+          JSON.stringify({
+            total_count: 3,
+            labels: [
+              { id: 1, name: "self-hosted" },
+              { id: 2, name: "demo-ci" },
+              { id: 3, name: "gha-dash-instance-machine-a" },
+            ],
+          }),
+        );
+        return;
+      }
+      if (
         url.pathname === "/repos/demo/app/actions/runners/7" &&
         request.method === "DELETE"
       ) {
@@ -885,6 +1021,7 @@ describe("createGitHubClient", () => {
       await expect(client.deleteRunner("demo/app", 8)).rejects.toThrow(
         "forbidden by test",
       );
+      await client.addLabels("demo/app", 3, ["gha-dash-instance-machine-a"]);
       const jitRequest = requests.find((item) =>
         item.url.endsWith("/generate-jitconfig"),
       );
@@ -893,6 +1030,13 @@ describe("createGitHubClient", () => {
         runner_group_id: 2,
         labels: ["demo-ci"],
         work_folder: "_work",
+      });
+      const labelRequest = requests.find((item) =>
+        item.url.endsWith("/runners/3/labels"),
+      );
+      expect(labelRequest?.method).toBe("POST");
+      expect(JSON.parse(labelRequest?.body ?? "{}")).toEqual({
+        labels: ["gha-dash-instance-machine-a"],
       });
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

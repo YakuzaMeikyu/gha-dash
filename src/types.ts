@@ -71,6 +71,7 @@ export interface AppConfig {
   rateBudgetPct: number;
   port: number;
   autoscale: AutoscaleConfig;
+  instanceId: string;
 }
 
 export const defaultConfig: AppConfig = {
@@ -84,6 +85,7 @@ export const defaultConfig: AppConfig = {
   rateBudgetPct: 50,
   port: 3131,
   autoscale: defaultAutoscaleConfig,
+  instanceId: "",
 };
 
 export interface WorkflowRun {
@@ -234,11 +236,34 @@ export const GENERIC_RUNNER_LABELS = new Set([
 ]);
 
 export const DEFAULT_RUNNER_POOL = "default";
+export const RUNNER_INSTANCE_LABEL_PREFIX = "gha-dash-instance-";
+export const RUNNER_INSTANCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/;
+
+export function runnerInstanceLabel(instanceId: string): string {
+  return `${RUNNER_INSTANCE_LABEL_PREFIX}${instanceId.trim().toLowerCase()}`;
+}
+
+export function isRunnerInstanceLabel(label: string): boolean {
+  return label.toLowerCase().startsWith(RUNNER_INSTANCE_LABEL_PREFIX);
+}
+
+export function runnerBelongsToInstance(
+  labels: string[],
+  instanceId: string,
+): boolean {
+  const id = instanceId.trim().toLowerCase();
+  if (!id) return true;
+  const label = runnerInstanceLabel(id);
+  return labels.some((entry) => entry.toLowerCase() === label);
+}
 
 export function poolLabels(labels: string[]): string[] {
-  const custom = labels.filter(
-    (label) => !GENERIC_RUNNER_LABELS.has(label.toLowerCase()),
-  );
+  const custom = labels.filter((label) => {
+    const normalized = label.toLowerCase();
+    return (
+      !GENERIC_RUNNER_LABELS.has(normalized) && !isRunnerInstanceLabel(label)
+    );
+  });
   return custom.length > 0 ? custom : [DEFAULT_RUNNER_POOL];
 }
 

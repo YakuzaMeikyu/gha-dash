@@ -3,7 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultConfig } from "../../types.js";
-import { getListenHost, readConfig, writeConfig } from "../config.js";
+import {
+  createInstanceId,
+  getListenHost,
+  isValidInstanceId,
+  readConfig,
+  writeConfig,
+} from "../config.js";
 
 const testDir = join(tmpdir(), `gha-dash-test-${process.pid}`);
 
@@ -60,6 +66,27 @@ describe("environment overrides", () => {
 
     expect(config.repos).toEqual(["owner/one", "owner/two"]);
     expect(config.refreshInterval).toBe(30);
+  });
+
+  it("reads GHA_DASH_INSTANCE_ID and keeps a saved instance id", async () => {
+    await writeConfig({ ...defaultConfig, instanceId: "saved-machine" });
+    expect((await readConfig()).instanceId).toBe("saved-machine");
+
+    vi.stubEnv("GHA_DASH_INSTANCE_ID", " env-machine ");
+    expect((await readConfig()).instanceId).toBe("env-machine");
+
+    vi.stubEnv("GHA_DASH_INSTANCE_ID", "bad id!");
+    vi.unstubAllEnvs();
+    vi.stubEnv("XDG_CONFIG_HOME", testDir);
+    vi.stubEnv("APPDATA", testDir);
+    expect((await readConfig()).instanceId).toBe("saved-machine");
+  });
+
+  it("generates valid instance ids", () => {
+    const id = createInstanceId();
+    expect(isValidInstanceId(id)).toBe(true);
+    expect(createInstanceId()).not.toBe(id);
+    expect(isValidInstanceId("bad id!")).toBe(false);
   });
 
   it("ignores blank and invalid environment values", async () => {
