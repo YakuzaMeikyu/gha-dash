@@ -361,19 +361,12 @@ export function runScaleCommand(
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let outputBytes = 0;
-    const shell =
-      process.platform === "win32"
-        ? (process.env.ComSpec ?? "cmd.exe")
-        : "/bin/sh";
-    const shellArgs =
-      process.platform === "win32"
-        ? ["/d", "/s", "/c", command]
-        : ["-c", command];
-    const child = spawn(shell, shellArgs, {
+    const child = spawn(command, {
       env: { ...process.env, ...env },
       cwd: options.cwd,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+      shell: true,
       detached: process.platform !== "win32",
     });
     const killChild = () => {

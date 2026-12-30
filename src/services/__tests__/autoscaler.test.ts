@@ -373,10 +373,7 @@ describe("scale command", () => {
       cooldownUntil: null,
     });
     const env = buildScaleEnvironment(config, plan);
-    const result = await runScaleCommand(
-      `"${process.execPath}" "${script}" "${output}"`,
-      env,
-    );
+    const result = await runScaleCommand(`node "${script}" "${output}"`, env);
     expect(result.ok).toBe(true);
     expect(result.exitCode).toBe(0);
     const captured = JSON.parse(await readFile(output, "utf-8"));
@@ -397,10 +394,7 @@ describe("scale command", () => {
       failing,
       "process.stderr.write('secret-token-value');\nprocess.exit(3);\n",
     );
-    const failed = await runScaleCommand(
-      `"${process.execPath}" "${failing}"`,
-      {},
-    );
+    const failed = await runScaleCommand(`node "${failing}"`, {});
     expect(failed.ok).toBe(false);
     expect(failed.exitCode).toBe(3);
     expect(failed.timedOut).toBe(false);
@@ -409,7 +403,7 @@ describe("scale command", () => {
     const slow = join(dir, "slow.mjs");
     await writeFile(slow, "setTimeout(() => {}, 5000);\n");
     const timedOut = await runScaleCommand(
-      `"${process.execPath}" "${slow}"`,
+      `node "${slow}"`,
       {},
       { timeoutMs: 200 },
     );
