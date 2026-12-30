@@ -8,6 +8,10 @@
 - **Runner pools page** — self-hosted runners grouped by custom label with idle/busy/offline capacity, plus queued and running runs from the watched repositories.
 - **Local deployment options** — `GH_TOKEN`/`GITHUB_TOKEN`, `GHA_DASH_REPOS`, `GHA_DASH_CONFIG_DIR`, `GHA_DASH_PORT` and `GHA_DASH_REFRESH_INTERVAL` configure the panel without editing files; see `docs/LOCAL-CI.md`.
 
+### Fixes
+
+- **Hardened local actions and refreshes** — action routes require JSON, reject cross-origin requests and only act on watched repositories; legacy disk caches are normalised; runner refresh respects the rate-limit floor and latches admin-permission failures; job logs stream with bounded memory; run detail keeps polling after an action.
+
 ## [1.0.2] - 2026-11-04
 
 ### Maintenance
