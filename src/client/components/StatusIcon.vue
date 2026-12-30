@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { formatStatusLabel } from "../../types.js";
 
 const props = defineProps<{
   status: string;
@@ -11,6 +12,8 @@ const display = computed(() =>
     ? props.conclusion
     : props.status,
 );
+
+const label = computed(() => formatStatusLabel(display.value));
 
 const glyph = computed(() => {
   switch (display.value) {
@@ -36,8 +39,8 @@ const glyph = computed(() => {
   <span
     class="status-icon"
     :class="`icon-${display}`"
-    :title="display"
-    :aria-label="`Status: ${display}`"
+    :title="label"
+    :aria-label="`Status: ${label}`"
   >
     <span v-if="glyph" aria-hidden="true">{{ glyph }}</span>
   </span>

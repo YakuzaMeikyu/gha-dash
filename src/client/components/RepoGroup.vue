@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { displayStatus } from "../../types.js";
+import { displayStatus, formatStatusLabel } from "../../types.js";
 import type { RepoGroup } from "../composables/useWorkflows";
 import RefreshIcon from "./RefreshIcon.vue";
 import WorkflowRow from "./WorkflowRow.vue";
@@ -46,7 +46,7 @@ function onKeydown(e: KeyboardEvent) {
             :key="run.htmlUrl"
             class="status-dot"
             :class="`dot-${displayStatus(run)}`"
-            :title="`${run.workflowName}: ${displayStatus(run)}`"
+            :title="`${run.workflowName}: ${formatStatusLabel(displayStatus(run))}`"
           ></span>
         </span>
         <span class="repo-stats">

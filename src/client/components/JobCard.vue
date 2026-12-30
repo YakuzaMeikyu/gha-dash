@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { JobLog, WorkflowJob, WorkflowJobStep } from "../../types.js";
-import { formatDuration } from "../../types.js";
+import { formatDuration, formatStatusLabel } from "../../types.js";
 import { useNow } from "../composables/useNow.js";
 import StatusIcon from "./StatusIcon.vue";
 
@@ -55,9 +55,11 @@ function stepDuration(step: WorkflowJobStep): string {
 }
 
 const statusLabel = computed(() =>
-  props.job.status === "completed" && props.job.conclusion
-    ? props.job.conclusion
-    : props.job.status,
+  formatStatusLabel(
+    props.job.status === "completed" && props.job.conclusion
+      ? props.job.conclusion
+      : props.job.status,
+  ),
 );
 
 const logAvailable = computed(

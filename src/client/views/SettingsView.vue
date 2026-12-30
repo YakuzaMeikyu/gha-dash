@@ -178,46 +178,48 @@ async function save() {
               {{ refreshingRepos ? "Refreshing..." : "Refresh repo list" }}
             </button>
           </div>
-          <table class="settings-table">
-            <thead>
-              <tr>
-                <th
-                  scope="col"
-                  :class="sortClass('selected')"
-                  @click="toggleSort('selected')"
-                >
-                  &#x2713;
-                </th>
-                <th
-                  scope="col"
-                  :class="sortClass('owner')"
-                  @click="toggleSort('owner')"
-                >
-                  Owner
-                </th>
-                <th
-                  scope="col"
-                  :class="sortClass('repo')"
-                  @click="toggleSort('repo')"
-                >
-                  Repo
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="r in repoRows" :key="r.full">
-                <td class="check-col">
-                  <input
-                    type="checkbox"
-                    :checked="r.selected"
-                    @change="toggleRepo(r.full)"
-                  />
-                </td>
-                <td>{{ r.owner }}</td>
-                <td>{{ r.name }}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="table-wrap">
+            <table class="settings-table">
+              <thead>
+                <tr>
+                  <th
+                    scope="col"
+                    :class="sortClass('selected')"
+                    @click="toggleSort('selected')"
+                  >
+                    &#x2713;
+                  </th>
+                  <th
+                    scope="col"
+                    :class="sortClass('owner')"
+                    @click="toggleSort('owner')"
+                  >
+                    Owner
+                  </th>
+                  <th
+                    scope="col"
+                    :class="sortClass('repo')"
+                    @click="toggleSort('repo')"
+                  >
+                    Repo
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in repoRows" :key="r.full">
+                  <td class="check-col">
+                    <input
+                      type="checkbox"
+                      :checked="r.selected"
+                      @change="toggleRepo(r.full)"
+                    />
+                  </td>
+                  <td>{{ r.owner }}</td>
+                  <td>{{ r.name }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </details>
       <div v-else class="empty-repos">

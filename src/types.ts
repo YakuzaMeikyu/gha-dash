@@ -253,6 +253,12 @@ export function displayStatus(run: WorkflowRun): string {
   return run.status;
 }
 
+/** Readable label for a status token ("in_progress" → "In progress") */
+export function formatStatusLabel(status: string): string {
+  const label = status.split("_").filter(Boolean).join(" ");
+  return label ? label.charAt(0).toUpperCase() + label.slice(1) : "";
+}
+
 /** Extract the numeric run id from a GitHub run HTML URL. */
 export function runIdFromHtmlUrl(htmlUrl: string | null | undefined): number {
   const match = /\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(htmlUrl ?? "");
