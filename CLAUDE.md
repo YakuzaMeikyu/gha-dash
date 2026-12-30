@@ -40,6 +40,7 @@ Production: `node dist/cli.js` serves Vue SPA + API on :3131.
 ```
 src/
   cli.ts                  — Entry point (--port, --no-open, graceful shutdown)
+  scale-pool.ts           — Standalone scale command entry (Docker socket + GitHub API)
   server.ts               — Express app, security headers, API routes, SPA serving
   state.ts                — App state, background refresh, rate limit logic
   types.ts                — Core types (AppConfig, WorkflowRun, helpers)
@@ -50,6 +51,7 @@ src/
     jobs.ts               — Active workflow jobs and their pool labels
     runners.ts            — Self-hosted runner listing and pool grouping
     autoscaler.ts         — Policy validation, scale planning and scale-command runner
+    scalePool.ts          — Docker Engine and GitHub clients for the bundled scale script
     cache.ts              — Generic stale-while-revalidate cache with disk persistence
     config.ts             — XDG/APPDATA config read/write, cache persistence
     dispatch.ts           — Workflow YAML fetch/parse, dispatch API
@@ -95,13 +97,17 @@ lore). Key points:
   repos, cached branch names, rate limit settings, and autoscaling policies.
 - **Autoscaling**: `state.ts` reconciles each configured pool against queued and
   running jobs, and invokes the pool's `scaleCommand` with `GHA_DASH_*` state
-  variables; see `docs/AUTOSCALING.md`.
+  variables. `dist/scale-pool.js` (from `src/scale-pool.ts`) talks to the Docker
+  Engine socket and GitHub API to start, stop and prune runner containers; see
+  `docs/AUTOSCALING.md`.
 - **Disk cache**: `~/.config/gha-dash/cache.json` — restarts don't refetch.
 - **Security**: localhost by default (`GHA_DASH_HOST` overrides; the Docker image
   binds `0.0.0.0` behind a `127.0.0.1` host port), token never exposed to
   browser, security headers.
 - **Docker**: `Dockerfile` + `docker-compose.yml`; copy `.env.example` to `.env`
-  and run `docker compose up -d --build` (see README).
+  and run `docker compose up -d --build`. `docker-compose.autoscale.yml` mounts
+  the Docker socket and `scale-pool.config.json` for bundled autoscaling (see
+  README).
 - **Dev**: `npm run dev` runs Express (tsx watch) + Vite dev server concurrently.
   Open `http://localhost:5173` for Vue (proxies API to :3131).
 
@@ -151,7 +157,8 @@ The repository uses project-framework-kit (`pfk`) from the npm package
 and `AGENTS.md`. Code, config and scripts must contain no comments (shebang
 except); `npm run lint` enforces it. `scripts/verify-autoscaling.mjs` starts the
 built server against a local fixture GitHub API and checks that a queued job
-runs the configured scale command.
+runs the configured scale command, then drives `dist/scale-pool.js` against a
+fixture Docker Engine socket for scale-up, scale-down and prune.
 
 - **Unit tests**: types, config, cache (pure logic)
 - **GitHub API tests**: msw intercepts Octokit requests (github-api.test.ts)
@@ -160,6 +167,7 @@ runs the configured scale command.
 - **YAML parsing**: all `on:` syntax variants for dispatch (dispatch.test.ts)
 - **State tests**: cache prune, delete, refresh-preserves-data (state.test.ts)
 - **Autoscaling tests**: policy parsing, scale planning, command env/timeout and reconcile state (autoscaler.test.ts, autoscaler-state.test.ts)
+- **Scale script tests**: config/env resolution, placeholder rendering, runner/container matching and Docker/GitHub clients (scalePool.test.ts)
 
 Config tests stub both `XDG_CONFIG_HOME` and `APPDATA` for cross-platform.
 

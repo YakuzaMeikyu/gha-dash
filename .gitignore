@@ -3,6 +3,7 @@ dist/
 .task/
 *.tsbuildinfo
 .env
+scale-pool.config.json
 state-machine-evidence/acceptance/**/*.png
 state-machine-evidence/acceptance/**/*.svg
 state-machine-evidence/acceptance/**/index.html

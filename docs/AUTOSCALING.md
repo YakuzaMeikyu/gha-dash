@@ -24,7 +24,7 @@ Autoscaling is configured in the Runners page (**Edit policies**) or in
       "min": 0,
       "max": 4,
       "idleTimeoutSeconds": 300,
-      "scaleCommand": "node C:/ci/scale-pool.mjs"
+      "scaleCommand": "node /app/dist/scale-pool.js --config /data/scale-pool.json"
     }
   ]
 }
@@ -93,46 +93,91 @@ the UI or API, so the command may safely print diagnostics without leaking
 tokens into the panel. A non-zero exit, signal or timeout is reported in the
 pool status as an error and retried on the next reconcile.
 
-Example (Node.js, Docker CLI on the same host):
+## Bundled Docker socket scale script
 
-```js
-import { execFileSync } from "node:child_process";
+`npm run build` also builds `dist/scale-pool.js` from `src/scale-pool.ts`. It
+reconciles one pool from the `GHA_DASH_*` variables above without the Docker
+CLI:
 
-const pool = process.env.GHA_DASH_POOL;
-const target = Number(process.env.GHA_DASH_TARGET);
-const label = `gha-dash.runner.pool=${pool}`;
-const existing = execFileSync(
-  "docker",
-  ["ps", "-a", "--filter", `label=${label}`, "--format", "{{.Names}}"],
-  { encoding: "utf8" },
-)
-  .split(/\r?\n/)
-  .filter(Boolean);
+- It reads the pool's registered runners from the GitHub API
+  (`GH_TOKEN`/`GITHUB_TOKEN`, `GITHUB_API_URL`) and local containers from the
+  Docker Engine API over `GHA_DASH_DOCKER_SOCKET` (default
+  `/var/run/docker.sock`; `\\.\pipe\docker_engine` on Windows; `DOCKER_HOST`
+  with `unix://` or `npipe://` is also accepted).
+- `scale-up` starts `GHA_DASH_TARGET - online` containers, labelled with
+  `gha-dash.repo`, `gha-dash.pool` and `gha-dash.runner`, and pulls the image
+  through the Docker API when it is missing locally. Stopped or unregistered
+  pool containers are removed first.
+- `scale-down` removes idle local containers (newest first) and deletes their
+  runner registrations while keeping busy runners. It fails without changing
+  anything when idle runners have no running local container.
+- `prune` removes stopped, offline or orphaned pool containers and deletes
+  offline runner registrations for the pool.
+- Existing containers are matched by the `gha-dash.runner` label or by a
+  container name equal to the runner name, so containers created with the
+  Docker CLI are adopted when their name matches a runner in the pool. Label
+  containers or recreate them through the script for reliable scale-down and
+  prune.
 
-while (existing.length > target) {
-  const name = existing.pop();
-  execFileSync("docker", ["rm", "-f", name]);
-}
+Configuration comes from `--config <file>` or `GHA_DASH_SCALE_CONFIG`; see
+[scale-pool.config.example.json](../scripts/scale-pool.config.example.json).
+Copy it to `scale-pool.config.json` (gitignored) and adjust:
 
-while (existing.length < target) {
-  const name = `gha-runner-${pool}-${Date.now()}-${existing.length}`;
-  execFileSync("docker", [
-    "run",
-    "-d",
-    "--name",
-    name,
-    "--label",
-    label,
-    "your-runner-image:latest",
-  ]);
-  existing.push(name);
-}
+| Option             | Default                                                    | Description                                                                                                                                                 |
+| ------------------ | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runnerImage`      | `myoung34/github-runner:latest`                            | Image for new runner containers (required for scale-up).                                                                                                    |
+| `registration`     | `token`                                                    | `token` requests a repository registration token per reconcile; `jit` requests a JIT config per runner.                                                     |
+| `runnerNamePrefix` | `gha-runner`                                               | Prefix for generated runner and container names.                                                                                                            |
+| `labels`           | `[]`                                                       | Extra custom runner labels; the pool label is always added.                                                                                                 |
+| `runnerEnv`        | `REPO_URL`, `RUNNER_TOKEN`, `RUNNER_NAME`, `RUNNER_LABELS` | Environment passed to runner containers. Placeholders: `{{repo}}`, `{{repoUrl}}`, `{{pool}}`, `{{runnerName}}`, `{{labels}}`, `{{token}}`, `{{jitConfig}}`. |
+| `hostConfig`       | `{}`                                                       | Passed verbatim as Docker `HostConfig` (`Binds`, `Mounts`, `Memory`, `NanoCpus`, ...).                                                                      |
+| `dockerSocket`     | platform default                                           | Docker Engine socket path.                                                                                                                                  |
+| `githubApiUrl`     | `GITHUB_API_URL` or GitHub.com                             | GitHub REST base URL.                                                                                                                                       |
+| `githubServerUrl`  | `GITHUB_SERVER_URL` or `https://github.com`                | Base URL for the `{{repoUrl}}` placeholder.                                                                                                                 |
+| `runnerGroupId`    | `1`                                                        | Runner group used for JIT configs.                                                                                                                          |
+| `pools`            | `{}`                                                       | Per-pool overrides keyed by pool label.                                                                                                                     |
+
+The default `registration: token` needs `{{token}}` in `runnerEnv`; `jit` needs
+`{{jitConfig}}`. The `token` and `jitConfig` values are the only secrets
+injected into the container environment. Environment variables override the
+config file: `GHA_DASH_RUNNER_IMAGE`, `GHA_DASH_RUNNER_LABELS`,
+`GHA_DASH_RUNNER_NAME_PREFIX`, `GHA_DASH_RUNNER_ENV` (JSON object),
+`GHA_DASH_RUNNER_HOST_CONFIG` (JSON object), `GHA_DASH_RUNNER_REGISTRATION`,
+`GHA_DASH_RUNNER_GROUP_ID`, `GHA_DASH_DOCKER_SOCKET`, `DOCKER_HOST`,
+`GITHUB_API_URL` and `GITHUB_SERVER_URL`.
+
+If CI jobs bind-mount paths from the runner work directory, add the matching
+host path to `hostConfig.Binds` or `hostConfig.Mounts`; the runner container
+needs the same host-visible paths as manually created runners (see
+[LOCAL-CI.md](LOCAL-CI.md#pairing-with-an-elastic-runner-pool)). Pre-pull large
+runner images with `docker pull`: the panel kills the scale command after 60
+seconds.
+
+### Docker deployment
+
+The image already contains `dist/scale-pool.js`. Copy the example config and
+enable the autoscaling override:
+
+```bash
+cp scripts/scale-pool.config.example.json scale-pool.config.json
+docker compose -f docker-compose.yml -f docker-compose.autoscale.yml up -d --build
 ```
 
-The image and container arguments must come from your own runner image: the
-official Actions runner takes a JIT configuration or registration token, and
-the exact environment variable or entrypoint differs per image. The command
-above is a structural example, not a complete runner launcher.
+`docker-compose.autoscale.yml` mounts `/var/run/docker.sock` and
+`scale-pool.config.json` into the panel container, sets
+`GHA_DASH_SCALE_CONFIG`, and adds the optional `DOCKER_GID` group so the
+non-root container user can access the socket (set it to the socket's group
+ID, for example `DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)` on Linux).
+On a native Windows host run `node dist/scale-pool.js --config
+scale-pool.config.json`; its default socket is `\\.\pipe\docker_engine`. Then
+configure the pool with `scaleCommand`:
+
+```json
+"scaleCommand": "node /app/dist/scale-pool.js --config /data/scale-pool.json"
+```
+
+Custom scale commands remain supported: any command following the protocol
+above can drive a scale set, VM or other pool instead.
 
 ## Control and status API
 
@@ -151,8 +196,13 @@ command action/target/time.
 
 - GitHub assigns jobs to online runners; local policy cannot change GitHub's
   queue order, priority or preemption.
-- The panel does not ship a runner image or launcher. Your scale command owns
-  container lifecycle, registration/JIT tokens, labels and cleanup.
+- The panel ships the Docker socket scale script but not a runner image: the
+  configured `runnerImage` and `runnerEnv` must match your runner image's
+  registration contract. The default configuration targets
+  `myoung34/github-runner` with a registration token.
+- The script only stops idle runners that have a running local container;
+  runners registered from another machine cannot be scaled down and make the
+  scale-down command fail without changes.
 - Autoscaling needs repository admin access to list runners, plus Actions read
   access for runs and jobs. See
   [token permissions](LOCAL-CI.md#token-permissions).

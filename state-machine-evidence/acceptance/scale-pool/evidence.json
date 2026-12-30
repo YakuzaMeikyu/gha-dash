@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "generator": {
+    "name": "state-machine-evidence",
+    "version": "0.3.0",
+    "png_scale": 2
+  },
+  "acceptance": {
+    "kind": "feature",
+    "id": "scale-pool",
+    "title": "内置 Docker Socket 扩缩容脚本（bundled scale-pool）验收状态机",
+    "ref": "5a29d1c（基线 3e21bb3）"
+  },
+  "source": {
+    "file": "acceptance.yaml",
+    "bytes": 14710,
+    "sha256": "22109f7b4199876005cbcf59cf754195d471ac570e445508aa929919409dc8fa"
+  },
+  "machines": [
+    {
+      "id": "scale-reconcile",
+      "title": "scale-pool 调和流程：解析配置 → 读取 GitHub/Docker → 匹配容器 → hold / scale-up / scale-down / prune / 失败",
+      "initial": "invoke",
+      "direction": "TB",
+      "terminal_states": ["done", "error"],
+      "state_count": 9,
+      "transition_count": 24,
+      "svg": {
+        "file": "scale-reconcile.svg",
+        "bytes": 40470,
+        "sha256": "942c7da4945da1f432c85658f64cc22b8a19518cdd6c4096e43a94168bacc086",
+        "width": 3600,
+        "height": 2055
+      },
+      "png": {
+        "file": "scale-reconcile.png",
+        "bytes": 1351626,
+        "sha256": "9fa4d52849aca03d7a0ecc97d95c0e8830456524f38bf30297b4bbe58acb3e2c",
+        "width": 7200,
+        "height": 4110
+      },
+      "audience": "人类审阅者",
+      "summary": "CLI 解析调用协议与配置后，reconcilePoolScale 读取池 runner 与本地容器并匹配，按 GHA_DASH_ACTION 执行 hold、scale-up、scale-down 或 prune，失败时以非零退出码结束。"
+    },
+    {
+      "id": "scale-up-container",
+      "title": "单个新 runner 容器创建生命周期：准备名称/环境 → create → 404 拉取镜像 → 重试一次 → start → 成功 / 清理失败",
+      "initial": "prepare",
+      "direction": "TB",
+      "terminal_states": ["started", "failed"],
+      "state_count": 8,
+      "transition_count": 12,
+      "svg": {
+        "file": "scale-up-container.svg",
+        "bytes": 25947,
+        "sha256": "869052982cfa2a103b39a47671387f3e5ab3af54109a47ababde35a645c926f3",
+        "width": 1349,
+        "height": 2677
+      },
+      "png": {
+        "file": "scale-up-container.png",
+        "bytes": 847120,
+        "sha256": "5bb7e2fd2871ac7d6aff234de5f051123cf2d0dcba9ca6f617849309ebc05a11",
+        "width": 2698,
+        "height": 5354
+      },
+      "audience": "人类审阅者",
+      "summary": "scale-up 对每个缺额 runner 依次执行：生成唯一名、按 registration 取得并渲染环境、Docker create（缺镜像时 pull 后重试一次）、start；启动失败时尽力删除容器后上抛。"
+    }
+  ]
+}

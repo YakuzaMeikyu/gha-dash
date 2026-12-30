@@ -1,0 +1,9 @@
+services:
+  gha-dash:
+    environment:
+      GHA_DASH_SCALE_CONFIG: /data/scale-pool.json
+    group_add:
+      - "${DOCKER_GID:-0}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./scale-pool.config.json:/data/scale-pool.json:ro
