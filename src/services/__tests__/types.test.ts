@@ -3,6 +3,7 @@ import type { WorkflowRun } from "../../types.js";
 import {
   displayStatus,
   formatDuration,
+  formatStatusLabel,
   normalizeCachedRun,
   relativeTime,
   runIdFromHtmlUrl,
@@ -79,6 +80,25 @@ describe("displayStatus", () => {
     );
     expect(displayStatus(run("completed", "neutral"))).toBe("neutral");
     expect(displayStatus(run("completed", "stale"))).toBe("stale");
+  });
+});
+
+describe("formatStatusLabel", () => {
+  it("capitalizes single-word statuses", () => {
+    expect(formatStatusLabel("success")).toBe("Success");
+    expect(formatStatusLabel("failure")).toBe("Failure");
+    expect(formatStatusLabel("queued")).toBe("Queued");
+  });
+
+  it("turns underscore tokens into sentence-case labels", () => {
+    expect(formatStatusLabel("in_progress")).toBe("In progress");
+    expect(formatStatusLabel("action_required")).toBe("Action required");
+    expect(formatStatusLabel("timed_out")).toBe("Timed out");
+    expect(formatStatusLabel("startup_failure")).toBe("Startup failure");
+  });
+
+  it("handles empty input", () => {
+    expect(formatStatusLabel("")).toBe("");
   });
 });
 

@@ -2,7 +2,12 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import type { WorkflowRunDetail } from "../../types.js";
-import { displayStatus, formatDuration, relativeTime } from "../../types.js";
+import {
+  displayStatus,
+  formatDuration,
+  formatStatusLabel,
+  relativeTime,
+} from "../../types.js";
 import JobCard from "../components/JobCard.vue";
 import StatusBadge from "../components/StatusBadge.vue";
 import { useNow } from "../composables/useNow.js";
@@ -298,7 +303,7 @@ watch([owner, repo, runId], () => {
             >{{ detail.jobs.length }} job{{
               detail.jobs.length === 1 ? "" : "s"
             }}
-            &middot; {{ displayStatus(run) }}</span
+            &middot; {{ formatStatusLabel(displayStatus(run)) }}</span
           >
         </div>
         <JobCard
