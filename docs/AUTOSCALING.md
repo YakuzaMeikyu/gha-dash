@@ -160,19 +160,22 @@ Configuration comes from `--config <file>` or `GHA_DASH_SCALE_CONFIG`; see
 [scale-pool.config.example.json](../scripts/scale-pool.config.example.json).
 Copy it to `scale-pool.config.json` (gitignored) and adjust:
 
-| Option             | Default                                                    | Description                                                                                                                                                 |
-| ------------------ | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runnerImage`      | `myoung34/github-runner:latest`                            | Image for new runner containers (required for scale-up).                                                                                                    |
-| `registration`     | `token`                                                    | `token` requests a repository registration token per reconcile; `jit` requests a JIT config per runner.                                                     |
-| `runnerNamePrefix` | `gha-runner`                                               | Prefix for generated runner and container names.                                                                                                            |
-| `labels`           | `[]`                                                       | Extra custom runner labels; the pool label is always added.                                                                                                 |
-| `runnerEnv`        | `REPO_URL`, `RUNNER_TOKEN`, `RUNNER_NAME`, `RUNNER_LABELS` | Environment passed to runner containers. Placeholders: `{{repo}}`, `{{repoUrl}}`, `{{pool}}`, `{{runnerName}}`, `{{labels}}`, `{{token}}`, `{{jitConfig}}`. |
-| `hostConfig`       | `{}`                                                       | Passed verbatim as Docker `HostConfig` (`Binds`, `Mounts`, `Memory`, `NanoCpus`, ...).                                                                      |
-| `dockerSocket`     | platform default                                           | Docker Engine socket path.                                                                                                                                  |
-| `githubApiUrl`     | `GITHUB_API_URL` or GitHub.com                             | GitHub REST base URL.                                                                                                                                       |
-| `githubServerUrl`  | `GITHUB_SERVER_URL` or `https://github.com`                | Base URL for the `{{repoUrl}}` placeholder.                                                                                                                 |
-| `runnerGroupId`    | `1`                                                        | Runner group used for JIT configs.                                                                                                                          |
-| `pools`            | `{}`                                                       | Per-pool overrides keyed by pool label.                                                                                                                     |
+| Option             | Default                                                    | Description                                                                                                                                                                                                                                                            |
+| ------------------ | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runnerImage`      | `myoung34/github-runner:latest`                            | Image for new runner containers (required for scale-up).                                                                                                                                                                                                               |
+| `registration`     | `token`                                                    | `token` requests a repository registration token per reconcile; `jit` requests a JIT config per runner.                                                                                                                                                                |
+| `runnerNamePrefix` | `gha-runner`                                               | Prefix for generated runner and container names.                                                                                                                                                                                                                       |
+| `labels`           | `[]`                                                       | Extra custom runner labels; the pool label is always added.                                                                                                                                                                                                            |
+| `runnerEnv`        | `REPO_URL`, `RUNNER_TOKEN`, `RUNNER_NAME`, `RUNNER_LABELS` | Environment passed to runner containers. Placeholders: `{{repo}}`, `{{repoUrl}}`, `{{pool}}`, `{{runnerName}}`, `{{labels}}`, `{{token}}`, `{{jitConfig}}`.                                                                                                            |
+| `hostConfig`       | `{}`                                                       | Passed verbatim as Docker `HostConfig` (`Binds`, `Mounts`, `Memory`, `NanoCpus`, ...).                                                                                                                                                                                 |
+| `dockerSocket`     | platform default                                           | Docker Engine socket path.                                                                                                                                                                                                                                             |
+| `githubApiUrl`     | `GITHUB_API_URL` or GitHub.com                             | GitHub REST base URL.                                                                                                                                                                                                                                                  |
+| `githubServerUrl`  | `GITHUB_SERVER_URL` or `https://github.com`                | Base URL for the `{{repoUrl}}` placeholder.                                                                                                                                                                                                                            |
+| `runnerGroupId`    | `1`                                                        | Runner group used for JIT configs.                                                                                                                                                                                                                                     |
+| `runnerWorkdir`    | unset                                                      | Host-visible work root shared by the host and the runner container at the same absolute path (for example `/gha-work`). Sets `RUNNER_WORKDIR=<dir>/{{runnerName}}` unless `runnerEnv` already defines it, bind-mounts `<dir>:<dir>`, and adds the `docker-jobs` label. |
+| `hostNetwork`      | `false`                                                    | When `true`, sets `hostConfig.NetworkMode` to `host` and adds the `docker-jobs` label. Throws when `hostConfig.NetworkMode` is set to another value.                                                                                                                   |
+| `gitMirror`        | unset                                                      | Git mirror cache: `{ "repos": ["owner/repo"], "volume": "gha-git-mirror", "mountPath": "/git-mirror" }`. `repos` is required; `volume` and `mountPath` have those defaults.                                                                                            |
+| `pools`            | `{}`                                                       | Per-pool overrides keyed by pool label.                                                                                                                                                                                                                                |
 
 The default `registration: token` needs `{{token}}` in `runnerEnv`; `jit` needs
 `{{jitConfig}}`. The `token` and `jitConfig` values are the only secrets
@@ -181,11 +184,21 @@ config file: `GHA_DASH_RUNNER_IMAGE`, `GHA_DASH_RUNNER_LABELS`,
 `GHA_DASH_RUNNER_NAME_PREFIX`, `GHA_DASH_RUNNER_ENV` (JSON object),
 `GHA_DASH_RUNNER_HOST_CONFIG` (JSON object), `GHA_DASH_RUNNER_REGISTRATION`,
 `GHA_DASH_RUNNER_GROUP_ID`, `GHA_DASH_DOCKER_SOCKET`, `DOCKER_HOST`,
-`GHA_DASH_INSTANCE_ID`, `GITHUB_API_URL` and `GITHUB_SERVER_URL`.
+`GHA_DASH_INSTANCE_ID`, `GHA_DASH_RUNNER_WORKDIR`, `GHA_DASH_HOST_NETWORK`
+(`true`/`false`), `GHA_DASH_GIT_MIRROR` (JSON object), `GITHUB_API_URL` and
+`GITHUB_SERVER_URL`.
 
-If CI jobs bind-mount paths from the runner work directory, add the matching
-host path to `hostConfig.Binds` or `hostConfig.Mounts`; the runner container
-needs the same host-visible paths as manually created runners (see
+`gitMirror` requires no manual `GIT_CONFIG_*` entries: the script bind-mounts
+`<volume>:<mountPath>:ro`, appends entries after any `GIT_CONFIG_KEY_n` already
+in `runnerEnv`, and rewrites both `<githubServerUrl>/<owner>/<repo>` and its
+`.git` form to `file://<mountPath>/<owner>__<repo>.git`. The `owner__repo` directory name keeps repositories with the
+same basename in different owners apart. `hostConfig.Binds` must be an array of
+strings (or omitted) when `runnerWorkdir` or `gitMirror` is used.
+
+If CI jobs bind-mount paths from the runner work directory, set `runnerWorkdir`
+(or add the matching host path to `hostConfig.Binds` / `hostConfig.Mounts`);
+the runner container needs the same host-visible paths as manually created
+runners (see
 [LOCAL-CI.md](LOCAL-CI.md#pairing-with-an-elastic-runner-pool)). Pre-pull large
 runner images with `docker pull`: the panel kills the scale command after 60
 seconds.
@@ -215,26 +228,28 @@ daemon, and two default assumptions break:
 To run Docker-dependent jobs on containerized runners:
 
 1. Give the runner a work directory that exists at the same absolute path on the
-   host and inside the runner container. Set `RUNNER_WORKDIR` in `runnerEnv`
-   (supported by the default `myoung34/github-runner` image) and bind-mount the
-   same path in `hostConfig.Binds`, for example
-   `RUNNER_WORKDIR=/gha-work/{{runnerName}}` plus `/gha-work:/gha-work`. The job
+   host and inside the runner container. Set `runnerWorkdir` to the host root
+   (for example `/gha-work`) in the scale-pool config: the script sets
+   `RUNNER_WORKDIR=/gha-work/{{runnerName}}` (supported by the default
+   `myoung34/github-runner` image) unless `runnerEnv` already defines it, and
+   bind-mounts `/gha-work:/gha-work`. The equivalent manual config is
+   `RUNNER_WORKDIR=/gha-work/{{runnerName}}` plus `/gha-work:/gha-work`; the job
    then runs in `/gha-work/<runner-name>/<repo>/<repo>`, which the host daemon
    resolves to the same checkout. Create `/gha-work` on the host before scaling
    up so Docker does not create a root-owned bind source.
 2. Share the host network namespace when jobs publish or consume `127.0.0.1`
-   ports: set `hostConfig.NetworkMode` to `host`. Linux supports this natively;
-   Docker Desktop needs a version with host networking support. Job-started
-   services then bind host loopback directly and the job reaches them at
-   `127.0.0.1:<port>`. With host networking, point the proxy variables at an
-   address the runner container can reach: on Docker Desktop use
-   `http://host.docker.internal:<port>` (`127.0.0.1` was refused there in
-   testing); on Linux a proxy bound to `127.0.0.1` is reachable at
-   `127.0.0.1:<port>`.
+   ports: set `hostNetwork: true`, which sets `hostConfig.NetworkMode` to
+   `host`. Linux supports this natively; Docker Desktop needs a version with
+   host networking support. Job-started services then bind host loopback
+   directly and the job reaches them at `127.0.0.1:<port>`. With host
+   networking, point the proxy variables at an address the runner container can
+   reach: on Docker Desktop use `http://host.docker.internal:<port>`
+   (`127.0.0.1` was refused there in testing); on Linux a proxy bound to
+   `127.0.0.1` is reachable at `127.0.0.1:<port>`.
 3. Route Docker-dependent workflows to compatible capacity when a deployment
-   also has native or plain containerized runners. Give Docker-capable runners
-   an extra label through `labels` in the scale-pool config and use it in the
-   workflow, for example
+   also has native or plain containerized runners. `runnerWorkdir` and
+   `hostNetwork` automatically add the `docker-jobs` label; you can also add
+   other labels through `labels`. Use the label in the workflow, for example
    `runs-on: [self-hosted, <pool-label>, docker-jobs]`. Workflows without that
    label can stay on native runners, where the path and loopback assumptions
    hold.
@@ -247,19 +262,34 @@ lists the active `HTTP Proxy` and `HTTPS Proxy` values.
 [scale-pool.config.containerized-runner.example.json](../scripts/scale-pool.config.containerized-runner.example.json)
 combines these settings with the proxy and git-mirror configuration:
 
-- `RUNNER_WORKDIR` points at `/gha-work/{{runnerName}}`, and `hostConfig.Binds`
-  mounts `/gha-work:/gha-work` alongside `/var/run/docker.sock`.
-- `hostConfig.NetworkMode` is `host` so ports published by job-started
-  services are reachable at `127.0.0.1`.
+- `runnerWorkdir` is `/gha-work`: the script sets
+  `RUNNER_WORKDIR=/gha-work/{{runnerName}}` and binds `/gha-work:/gha-work`
+  alongside `/var/run/docker.sock`.
+- `hostNetwork` is `true`, so `hostConfig.NetworkMode` is `host` and ports
+  published by job-started services are reachable at `127.0.0.1`. Both
+  settings add the `docker-jobs` label.
 - `runnerEnv` sets `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` to the host proxy.
-- `hostConfig.Binds` adds the `gha-git-mirror:/git-mirror:ro` cache volume and
-  `runnerEnv` sets `GIT_CONFIG_*` entries that rewrite
-  `https://github.com/owner/repo` to `file:///git-mirror/repo.git`. Replace
-  `owner/repo` and `repo.git` with your repository and mirror directory name.
-  The volume must already exist and hold a bare mirror at
-  `/git-mirror/<repo>.git`, created and refreshed by your git-mirror container
-  before runners scale up; drop the mirror bind and `GIT_CONFIG_*` entries when
-  you do not use a git mirror.
+- `gitMirror` lists `owner/repo` and uses the default `gha-git-mirror` volume at
+  `/git-mirror`: the script binds `gha-git-mirror:/git-mirror:ro` and generates
+  `GIT_CONFIG_*` entries that rewrite `https://github.com/owner/repo` to
+  `file:///git-mirror/owner__repo.git`. Replace `owner/repo` in `gitMirror.repos`
+  with your repositories. The volume must already exist and hold a bare mirror
+  at `/git-mirror/<owner>__<repo>.git` before runners scale up; drop `gitMirror`
+  when you do not use a git mirror.
+
+The optional git-mirror service in
+[docker-compose.runner-cache.yml](../docker-compose.runner-cache.yml) creates
+and refreshes those bare mirrors in the `gha-git-mirror` volume:
+
+```bash
+GHA_DASH_MIRROR_REPOS=owner/repo,owner/other docker compose -f docker-compose.runner-cache.yml up -d
+```
+
+Set `GHA_DASH_MIRROR_REPOS` (and `GIT_MIRROR_HTTP_PROXY` /
+`GIT_MIRROR_HTTPS_PROXY` when the mirror needs a proxy) in `.env`; keep the
+same list in `gitMirror.repos`. The service authenticates with `GH_TOKEN`
+through `http.extraHeader`, so the token is not written into the mirror's git
+config, and it stores nothing else in the volume.
 
 Troubleshooting:
 

@@ -366,6 +366,191 @@ describe("scale pool configuration", () => {
     expect(resolved.instanceId).toBe("");
   });
 
+  it("derives runner cache and containerized runner settings", () => {
+    const file = parseScalePoolConfigFile({
+      labels: ["linux"],
+      runnerEnv: {
+        REPO_URL: "{{repoUrl}}",
+        RUNNER_TOKEN: "{{token}}",
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "http.extraHeader",
+        GIT_CONFIG_VALUE_0: "AUTHORIZATION: basic test",
+      },
+      hostConfig: {
+        Binds: ["/var/run/docker.sock:/var/run/docker.sock"],
+      },
+      runnerWorkdir: "/gha-work/",
+      hostNetwork: true,
+      gitMirror: {
+        repos: ["owner/repo", "owner/tools"],
+        volume: "mirror-vol",
+        mountPath: "/mirror/",
+      },
+    });
+    const resolved = resolveScalePoolSettings({
+      env: { GITHUB_SERVER_URL: "https://ghe.example" },
+      platform: "linux",
+      pool: "demo-ci",
+      file,
+    });
+    expect(resolved.labels).toEqual(["linux", "demo-ci", "docker-jobs"]);
+    expect(resolved.hostConfig).toEqual({
+      Binds: [
+        "/var/run/docker.sock:/var/run/docker.sock",
+        "/gha-work:/gha-work",
+        "mirror-vol:/mirror:ro",
+      ],
+      NetworkMode: "host",
+    });
+    expect(resolved.runnerEnv).toEqual({
+      REPO_URL: "{{repoUrl}}",
+      RUNNER_TOKEN: "{{token}}",
+      GIT_CONFIG_COUNT: "5",
+      GIT_CONFIG_KEY_0: "http.extraHeader",
+      GIT_CONFIG_VALUE_0: "AUTHORIZATION: basic test",
+      RUNNER_WORKDIR: "/gha-work/{{runnerName}}",
+      GIT_CONFIG_KEY_1: "url.file:///mirror/owner__repo.git.insteadOf",
+      GIT_CONFIG_VALUE_1: "https://ghe.example/owner/repo",
+      GIT_CONFIG_KEY_2: "url.file:///mirror/owner__repo.git.insteadOf",
+      GIT_CONFIG_VALUE_2: "https://ghe.example/owner/repo.git",
+      GIT_CONFIG_KEY_3: "url.file:///mirror/owner__tools.git.insteadOf",
+      GIT_CONFIG_VALUE_3: "https://ghe.example/owner/tools",
+      GIT_CONFIG_KEY_4: "url.file:///mirror/owner__tools.git.insteadOf",
+      GIT_CONFIG_VALUE_4: "https://ghe.example/owner/tools.git",
+    });
+  });
+
+  it("defaults git mirror paths and reads feature environment overrides", () => {
+    const file = parseScalePoolConfigFile({
+      runnerEnv: {
+        REPO_URL: "{{repoUrl}}",
+        RUNNER_TOKEN: "{{token}}",
+      },
+      gitMirror: { repos: ["demo/app"] },
+    });
+    const resolved = resolveScalePoolSettings({
+      env: {
+        GHA_DASH_RUNNER_WORKDIR: "/srv/work",
+        GHA_DASH_HOST_NETWORK: "true",
+        GHA_DASH_GIT_MIRROR: JSON.stringify({
+          repos: ["demo/app", "team/repo"],
+          volume: "env-mirror",
+        }),
+      },
+      platform: "linux",
+      pool: "demo-ci",
+      file,
+    });
+    expect(resolved.runnerEnv.RUNNER_WORKDIR).toBe("/srv/work/{{runnerName}}");
+    expect(resolved.runnerEnv.GIT_CONFIG_COUNT).toBe("4");
+    expect(resolved.runnerEnv.GIT_CONFIG_KEY_0).toBe(
+      "url.file:///git-mirror/demo__app.git.insteadOf",
+    );
+    expect(resolved.runnerEnv.GIT_CONFIG_VALUE_0).toBe(
+      "https://github.com/demo/app",
+    );
+    expect(resolved.hostConfig).toEqual({
+      Binds: ["/srv/work:/srv/work", "env-mirror:/git-mirror:ro"],
+      NetworkMode: "host",
+    });
+    expect(resolved.labels).toContain("docker-jobs");
+    const plain = resolveScalePoolSettings({
+      env: {
+        GHA_DASH_RUNNER_WORKDIR: "/srv/work",
+        GHA_DASH_HOST_NETWORK: "false",
+      },
+      platform: "linux",
+      pool: "demo-ci",
+    });
+    expect(plain.labels).toEqual(["demo-ci", "docker-jobs"]);
+    expect(plain.hostConfig).toEqual({ Binds: ["/srv/work:/srv/work"] });
+  });
+
+  it("rejects invalid runner feature configuration", () => {
+    expect(() =>
+      parseScalePoolConfigFile({ runnerWorkdir: "gha-work" }),
+    ).toThrow("absolute POSIX path");
+    expect(() =>
+      parseScalePoolConfigFile({ runnerWorkdir: "/gha-work/../x" }),
+    ).toThrow("absolute POSIX path");
+    expect(() => parseScalePoolConfigFile({ hostNetwork: "yes" })).toThrow(
+      "boolean",
+    );
+    expect(() =>
+      parseScalePoolConfigFile({ gitMirror: { repos: [] } }),
+    ).toThrow("at least one");
+    expect(() =>
+      parseScalePoolConfigFile({ gitMirror: { repos: ["demo"] } }),
+    ).toThrow("owner/repo");
+    expect(() =>
+      parseScalePoolConfigFile({ gitMirror: { repos: ["demo/app.git"] } }),
+    ).toThrow("must not end with .git");
+    expect(() =>
+      parseScalePoolConfigFile({
+        gitMirror: { repos: ["demo/app"], extra: 1 },
+      }),
+    ).toThrow("not a supported option");
+    expect(() =>
+      parseScalePoolConfigFile({
+        gitMirror: { repos: ["demo/app"], volume: "bad volume" },
+      }),
+    ).toThrow("letters, digits");
+    expect(() =>
+      resolveScalePoolSettings({
+        env: { GHA_DASH_HOST_NETWORK: "yes" },
+        platform: "linux",
+        pool: "demo-ci",
+      }),
+    ).toThrow("true or false");
+    expect(() =>
+      resolveScalePoolSettings({
+        env: { GHA_DASH_RUNNER_WORKDIR: "relative" },
+        platform: "linux",
+        pool: "demo-ci",
+      }),
+    ).toThrow("absolute POSIX path");
+    expect(() =>
+      resolveScalePoolSettings({
+        env: { GHA_DASH_GIT_MIRROR: "[]" },
+        platform: "linux",
+        pool: "demo-ci",
+      }),
+    ).toThrow("JSON object");
+    expect(() =>
+      resolveScalePoolSettings({
+        env: {},
+        platform: "linux",
+        pool: "demo-ci",
+        file: parseScalePoolConfigFile({
+          hostNetwork: true,
+          hostConfig: { NetworkMode: "bridge" },
+        }),
+      }),
+    ).toThrow("must be host");
+    expect(() =>
+      resolveScalePoolSettings({
+        env: {},
+        platform: "linux",
+        pool: "demo-ci",
+        file: parseScalePoolConfigFile({
+          runnerWorkdir: "/gha-work",
+          hostConfig: { Binds: "/x:/x" },
+        }),
+      }),
+    ).toThrow("array of strings");
+    expect(() =>
+      resolveScalePoolSettings({
+        env: {},
+        platform: "linux",
+        pool: "demo-ci",
+        file: parseScalePoolConfigFile({
+          gitMirror: { repos: ["demo/app"] },
+          runnerEnv: { REPO_URL: "{{repoUrl}}", GIT_CONFIG_COUNT: "x" },
+        }),
+      }),
+    ).toThrow("non-negative integer");
+  });
+
   it("adds the panel instance label when GHA_DASH_INSTANCE_ID is set", () => {
     const resolved = resolveScalePoolSettings({
       env: { GHA_DASH_INSTANCE_ID: "Machine-A" },

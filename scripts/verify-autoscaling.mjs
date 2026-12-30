@@ -480,6 +480,13 @@ async function main() {
           hostConfig: {
             Binds: ["/var/run/docker.sock:/var/run/docker.sock"],
           },
+          runnerWorkdir: "/gha-work",
+          hostNetwork: true,
+          gitMirror: {
+            repos: ["demo/app"],
+            volume: "gha-git-mirror",
+            mountPath: "/git-mirror",
+          },
         },
         null,
         2,
@@ -578,9 +585,36 @@ async function main() {
           entry.env.REPO_URL === "https://github.com/demo/app" &&
           entry.env.RUNNER_TOKEN === "test-registration-token" &&
           entry.env.RUNNER_LABELS ===
-            "wechat-push-deploy,gha-dash-instance-verify-machine",
+            "wechat-push-deploy,docker-jobs,gha-dash-instance-verify-machine",
       ),
       "bundled scale script renders runner registration environment",
+    );
+    check(
+      fakeDocker.state.containers.every(
+        (entry) =>
+          entry.env.RUNNER_WORKDIR ===
+            `/gha-work/${entry.labels["gha-dash.runner"]}` &&
+          entry.env.GIT_CONFIG_COUNT === "2" &&
+          entry.env.GIT_CONFIG_KEY_0 ===
+            "url.file:///git-mirror/demo__app.git.insteadOf" &&
+          entry.env.GIT_CONFIG_VALUE_0 === "https://github.com/demo/app" &&
+          entry.env.GIT_CONFIG_KEY_1 ===
+            "url.file:///git-mirror/demo__app.git.insteadOf" &&
+          entry.env.GIT_CONFIG_VALUE_1 === "https://github.com/demo/app.git",
+      ),
+      "bundled scale script renders runner cache and workdir environment",
+    );
+    check(
+      fakeDocker.state.containers.every((entry) => {
+        const binds = entry.hostConfig.Binds ?? [];
+        return (
+          entry.hostConfig.NetworkMode === "host" &&
+          binds.includes("/var/run/docker.sock:/var/run/docker.sock") &&
+          binds.includes("/gha-work:/gha-work") &&
+          binds.includes("gha-git-mirror:/git-mirror:ro")
+        );
+      }),
+      "bundled scale script applies shared workdir, mirror volume and host network",
     );
     check(
       new Set(fakeDocker.state.containers.map((entry) => entry.name)).size ===
