@@ -85,14 +85,15 @@ Use the Settings page to add/remove repos and configure options interactively.
 
 Environment variables (useful for local deployments and containers):
 
-| Variable                    | Description                                                   |
-| --------------------------- | ------------------------------------------------------------- |
-| `GH_TOKEN` / `GITHUB_TOKEN` | Token to use instead of `gh auth token`                       |
-| `GHA_DASH_REPOS`            | Comma-separated `owner/repo` list to watch, overriding config |
-| `GHA_DASH_CONFIG_DIR`       | Directory for `config.json` and `cache.json`                  |
-| `GHA_DASH_PORT`             | Server port unless `--port` is passed                         |
-| `GHA_DASH_REFRESH_INTERVAL` | Seconds between full refreshes, overriding config             |
-| `GITHUB_API_URL`            | REST base URL (default `https://api.github.com`, e.g. GHES)   |
+| Variable                    | Description                                                     |
+| --------------------------- | --------------------------------------------------------------- |
+| `GH_TOKEN` / `GITHUB_TOKEN` | Token to use instead of `gh auth token`                         |
+| `GHA_DASH_REPOS`            | Comma-separated `owner/repo` list to watch, overriding config   |
+| `GHA_DASH_CONFIG_DIR`       | Directory for `config.json` and `cache.json`                    |
+| `GHA_DASH_HOST`             | Bind address (default `127.0.0.1`; Docker image uses `0.0.0.0`) |
+| `GHA_DASH_PORT`             | Server port unless `--port` is passed                           |
+| `GHA_DASH_REFRESH_INTERVAL` | Seconds between full refreshes, overriding config               |
+| `GITHUB_API_URL`            | REST base URL (default `https://api.github.com`, e.g. GHES)     |
 
 Example:
 
@@ -103,6 +104,90 @@ GHA_DASH_CONFIG_DIR="$PWD/.config" \
 GHA_DASH_PORT=3131 \
 node dist/cli.js --no-open
 ```
+
+## Docker
+
+`gha-dash` ships a multi-stage `Dockerfile` and a `docker-compose.yml` for a
+single-container deployment. It works with Docker Desktop on Windows (Linux
+container mode) and with Docker Engine on macOS/Linux.
+
+### Quick start
+
+1. Copy `.env.example` to `.env` and set `GH_TOKEN` to a token with the
+   permissions in [docs/LOCAL-CI.md](docs/LOCAL-CI.md#token-permissions).
+   Optionally set `GHA_DASH_REPOS` and `GHA_DASH_PORT`.
+2. Build and start:
+
+   Windows PowerShell:
+
+   ```powershell
+   Copy-Item .env.example .env
+   notepad .env
+   docker compose up -d --build
+   ```
+
+   macOS/Linux:
+
+   ```bash
+   cp .env.example .env
+   $EDITOR .env
+   docker compose up -d --build
+   ```
+
+3. Open `http://localhost:3131` (or the port set in `GHA_DASH_PORT`).
+
+### How it runs
+
+- `GH_TOKEN` comes from the host `.env`; the token is never baked into the image
+  or exposed to the browser. Inside the container there is no `gh` CLI, so the
+  token is required.
+- Compose publishes the port on `127.0.0.1` only. The container itself binds
+  `0.0.0.0` (`GHA_DASH_HOST`) so the port mapping works.
+- Settings (`config.json`) and the cache (`cache.json`) live in the named volume
+  `gha-dash-data` mounted at `/data` (`GHA_DASH_CONFIG_DIR`), so they survive
+  rebuilds and need no Windows path mapping.
+- The image healthcheck polls `/`; `docker compose ps` reports the container as
+  healthy once the UI is served. Compose refuses to start until `GH_TOKEN` is
+  set in `.env`.
+
+### Without Compose
+
+```bash
+docker build -t gha-dash .
+docker run -d --name gha-dash --restart unless-stopped -p 127.0.0.1:3131:3131 -e GH_TOKEN=<token> -e GHA_DASH_REPOS=owner/repo -v gha-dash-data:/data gha-dash
+```
+
+The same single-line command works in PowerShell and in bash/zsh. Prefer the
+named volume over a Windows bind mount so the container user owns `/data`.
+
+### Updating, logs and removal
+
+```bash
+docker compose up -d --build
+docker compose logs -f
+docker compose down
+```
+
+`docker compose down` keeps the `gha-dash-data` volume; `docker compose down -v`
+also removes the saved settings and cache.
+
+### Docker environment variables
+
+Set values in `.env` (Compose reads it automatically) or export them before
+running `docker compose`:
+
+| Variable                    | Container default | Effect                                                       |
+| --------------------------- | ----------------- | ------------------------------------------------------------ |
+| `GH_TOKEN`                  | required          | GitHub token used for all API calls                          |
+| `GHA_DASH_REPOS`            | unset             | Comma-separated `owner/repo` list to watch                   |
+| `GHA_DASH_PORT`             | `3131`            | Host port published on `127.0.0.1` (container stays on 3131) |
+| `GHA_DASH_REFRESH_INTERVAL` | unset             | Seconds between refreshes, overriding the settings page      |
+| `GITHUB_API_URL`            | unset             | REST base URL for GitHub Enterprise Server                   |
+| `GHA_DASH_HOST`             | `0.0.0.0`         | Bind address inside the container                            |
+| `GHA_DASH_CONFIG_DIR`       | `/data`           | Directory for `config.json` and `cache.json`                 |
+
+`NODE_IMAGE` (build argument, default `node:26-alpine`) overrides the base image
+for the build and runtime stages, for example when using a registry mirror.
 
 ## Rate limiting
 

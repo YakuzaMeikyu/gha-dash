@@ -1,0 +1,14 @@
+.git
+.github
+.claude
+node_modules
+dist
+.env
+.env.*
+.package-artifact
+.package-smoke
+docs
+_done
+_todo
+*.tsbuildinfo
+claude.sh

@@ -56,6 +56,8 @@ describe("extractToken", () => {
       throw new Error("not logged in"); // gh auth token
     }) as unknown as typeof execSync);
 
-    expect(() => extractToken()).toThrow("gh CLI not authenticated");
+    expect(() => extractToken()).toThrow(
+      "No GitHub token. Set GH_TOKEN or GITHUB_TOKEN, or run: gh auth login",
+    );
   });
 });

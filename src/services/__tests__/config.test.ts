@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultConfig } from "../../types.js";
-import { readConfig, writeConfig } from "../config.js";
+import { getListenHost, readConfig, writeConfig } from "../config.js";
 
 // Use a temp dir for config during tests
 const testDir = join(tmpdir(), `gha-dash-test-${process.pid}`);
@@ -72,6 +72,22 @@ describe("environment overrides", () => {
 
     expect(config.repos).toEqual(defaultConfig.repos);
     expect(config.refreshInterval).toBe(defaultConfig.refreshInterval);
+  });
+});
+
+describe("getListenHost", () => {
+  it("defaults to loopback when GHA_DASH_HOST is unset", () => {
+    expect(getListenHost()).toBe("127.0.0.1");
+  });
+
+  it("uses GHA_DASH_HOST when set", () => {
+    vi.stubEnv("GHA_DASH_HOST", " 0.0.0.0 ");
+    expect(getListenHost()).toBe("0.0.0.0");
+  });
+
+  it("falls back to loopback when GHA_DASH_HOST is blank", () => {
+    vi.stubEnv("GHA_DASH_HOST", "   ");
+    expect(getListenHost()).toBe("127.0.0.1");
   });
 });
 

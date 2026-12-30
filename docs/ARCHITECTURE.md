@@ -118,7 +118,10 @@ Config file: `{configDir}/config.json`. Create directory on first write.
 
 ## Security Constraints
 
-- **Localhost only**: Bind Express to `127.0.0.1`, never `0.0.0.0`
+- **Localhost by default**: Bind Express to `127.0.0.1` unless `GHA_DASH_HOST`
+  overrides it. The Docker image sets `GHA_DASH_HOST=0.0.0.0` and Compose
+  publishes the port on `127.0.0.1` only; keep that loopback binding when
+  deploying.
 - **Token never exposed**: All GitHub API calls are server-side. Token never
   appears in HTML, logs, or error messages sent to the browser.
 - **Security headers**: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`
