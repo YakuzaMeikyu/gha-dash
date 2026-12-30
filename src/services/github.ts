@@ -1,7 +1,8 @@
 import { Octokit } from "@octokit/rest";
 import { execSync } from "node:child_process";
 import pLimit from "p-limit";
-import type { WorkflowRun } from "../types.js";
+import type { RunStatus, WorkflowRun } from "../types.js";
+import { resolveRunStatus } from "../types.js";
 import { SKIP_ETAG_CACHE_HEADER } from "./etagCache.js";
 import { ACTIVE_STATUSES } from "./scheduler.js";
 
@@ -238,6 +239,38 @@ export function toWorkflowRun(
 }
 
 /**
+ * Fetch the statuses of the jobs from the latest attempt of a workflow run.
+ * Paginates because matrix workflows can have more jobs than one page.
+ */
+async function fetchLatestJobStatuses(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  runId: number,
+): Promise<string[]> {
+  const statuses: string[] = [];
+  let page = 1;
+
+  while (true) {
+    const { data } = await octokit.actions.listJobsForWorkflowRun({
+      owner,
+      repo,
+      run_id: runId,
+      filter: "latest",
+      per_page: 100,
+      page,
+    });
+
+    for (const job of data.jobs) statuses.push(job.status ?? "queued");
+
+    if (data.jobs.length < 100 || page * 100 >= data.total_count) break;
+    page++;
+  }
+
+  return statuses;
+}
+
+/**
  * Fetch workflow runs for a repo. Returns all active runs (queued, in_progress,
  * waiting, pending, requested) plus the latest completed run per workflow. If
  * activeWorkflowIds is provided, filters out runs for deleted/disabled workflows.
@@ -256,32 +289,54 @@ export async function fetchWorkflowRuns(
     per_page: 100,
   });
 
-  // GitHub's workflow-run aggregate can lag the check suite that drives the
-  // web UI. Resolve active runs through the suite so a run whose jobs have
-  // started is not left as queued, and a finished run is not left in progress.
-  // Fall back to the workflow-run response if suite access fails.
-  const suiteLimit = pLimit(API_CONCURRENCY);
+  // GitHub's workflow-run and check-suite aggregates both lag the jobs they
+  // describe: a run can still say queued while one of its jobs is running, and
+  // a suite can say in_progress while every job waits for a runner. Resolve
+  // active runs from their latest jobs; consult the check suite when those jobs
+  // have all finished (for the run conclusion) or when jobs cannot be read.
+  // Fall back to the workflow-run response on any API failure.
+  const apiLimit = pLimit(API_CONCURRENCY);
   const resolvedRuns = await Promise.all(
     data.workflow_runs.map(async (run) => {
-      let status = run.status;
-      let conclusion = run.conclusion;
+      let status = (run.status ?? "queued") as RunStatus;
+      let conclusion = run.conclusion ?? null;
       let updatedAt = run.updated_at;
-      const checkSuiteId = run.check_suite_id;
 
-      if (ACTIVE_STATUSES.has(status ?? "") && checkSuiteId) {
+      if (ACTIVE_STATUSES.has(status)) {
+        let jobStatuses: string[] = [];
         try {
-          const { data: suite } = await suiteLimit(() =>
-            runsOctokit.checks.getSuite({
-              owner,
-              repo,
-              check_suite_id: checkSuiteId,
-            }),
+          jobStatuses = await apiLimit(() =>
+            fetchLatestJobStatuses(runsOctokit, owner, repo, run.id),
           );
-          status = suite.status ?? status;
-          conclusion = suite.conclusion ?? conclusion;
-          updatedAt = suite.updated_at ?? updatedAt;
         } catch {
-          // The Actions read permission may not include check-suite access.
+          // Restricted tokens may not be able to list jobs; fall back below.
+        }
+
+        const hasActiveJob =
+          jobStatuses.length > 0 &&
+          !jobStatuses.every((jobStatus) => jobStatus === "completed");
+
+        if (hasActiveJob) {
+          status = resolveRunStatus(status, jobStatuses);
+        } else {
+          const checkSuiteId = run.check_suite_id;
+          if (checkSuiteId) {
+            try {
+              const { data: suite } = await apiLimit(() =>
+                runsOctokit.checks.getSuite({
+                  owner,
+                  repo,
+                  check_suite_id: checkSuiteId,
+                }),
+              );
+              status = (suite.status ?? status) as RunStatus;
+              conclusion = suite.conclusion ?? conclusion;
+              updatedAt = suite.updated_at ?? updatedAt;
+            } catch {
+              // The Actions read permission may not include check-suite access.
+            }
+          }
+          status = resolveRunStatus(status, jobStatuses);
         }
       }
 
@@ -331,8 +386,9 @@ export interface FetchResult {
 /**
  * Fetch runs for repos in parallel, capped at API_CONCURRENCY.
  * In steady state, each repo costs 1 baseline counted API call: one uncached
- * actions/runs request. Each active run adds one uncached check-suite request
- * so status matches GitHub's web UI. Repo metadata and active workflows use
+ * actions/runs request. Each active run adds one uncached jobs request so
+ * queued and running runs stay distinct, plus a check-suite request when its
+ * jobs finish or are unavailable. Repo metadata and active workflows use
  * conditional requests. The panel only calls Actions and repository metadata
  * endpoints; it never calls Pull requests or Issues APIs.
  * If maxRepos is set, only fetches that many repos (for budget throttling).

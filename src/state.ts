@@ -395,9 +395,10 @@ async function doRefresh(): Promise<void> {
 /**
  * Compute how many repos we can refresh this cycle based on rate limit budget.
  * Full refresh spends at least one counted call per repo: workflow runs.
- * Active runs add check-suite calls after the baseline budget is calculated;
- * repository metadata and workflow-list requests are conditional and count
- * only on ETag misses. Returns undefined if no budget constraint applies.
+ * Active runs add jobs (and occasionally check-suite) calls after the baseline
+ * budget is calculated; repository metadata and workflow-list requests are
+ * conditional and count only on ETag misses. Returns undefined if no budget
+ * constraint applies.
  */
 export function computeBudget(
   state: AppState,
@@ -554,9 +555,9 @@ export async function refreshRepo(fullName: string): Promise<void> {
 
 /**
  * Targeted active-poll refresh for a single repo. Only fetches workflow runs
- * plus the check suite for each active run, skipping repository metadata and
- * workflow lists since neither changes at the active-poll cadence (every ~15s
- * while a run is in flight).
+ * plus the jobs (or check suite) for each active run, skipping repository
+ * metadata and workflow lists since neither changes at the active-poll cadence
+ * (every ~15s while a run is in flight).
  *
  * Uses state.workflowIds (captured during the most recent full refresh) to
  * filter out runs for deleted workflows. If a repo has no cached workflowIds

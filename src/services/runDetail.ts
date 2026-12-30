@@ -8,6 +8,7 @@ import type {
   WorkflowJobStep,
   WorkflowRunDetail,
 } from "../types.js";
+import { resolveRunStatus } from "../types.js";
 import { toWorkflowRun, type ApiWorkflowRun } from "./github.js";
 
 export const MAX_LOG_BYTES = 1024 * 1024;
@@ -107,8 +108,18 @@ export async function fetchRunDetail(
     page++;
   }
 
+  const mappedRun = toWorkflowRun(
+    owner,
+    repo,
+    run as unknown as ApiWorkflowRun,
+  );
+  mappedRun.status = resolveRunStatus(
+    mappedRun.status,
+    jobs.map((job) => job.status),
+  );
+
   return {
-    run: toWorkflowRun(owner, repo, run as unknown as ApiWorkflowRun),
+    run: mappedRun,
     runAttempt: run.run_attempt ?? 1,
     runStartedAt: run.run_started_at ?? null,
     updatedAt: run.updated_at,

@@ -6,6 +6,7 @@ import {
   formatStatusLabel,
   normalizeCachedRun,
   relativeTime,
+  resolveRunStatus,
   runIdFromHtmlUrl,
 } from "../../types.js";
 
@@ -90,8 +91,11 @@ describe("formatStatusLabel", () => {
     expect(formatStatusLabel("queued")).toBe("Queued");
   });
 
+  it("labels in-progress runs as running", () => {
+    expect(formatStatusLabel("in_progress")).toBe("Running");
+  });
+
   it("turns underscore tokens into sentence-case labels", () => {
-    expect(formatStatusLabel("in_progress")).toBe("In progress");
     expect(formatStatusLabel("action_required")).toBe("Action required");
     expect(formatStatusLabel("timed_out")).toBe("Timed out");
     expect(formatStatusLabel("startup_failure")).toBe("Startup failure");
@@ -99,6 +103,39 @@ describe("formatStatusLabel", () => {
 
   it("handles empty input", () => {
     expect(formatStatusLabel("")).toBe("");
+  });
+});
+
+describe("resolveRunStatus", () => {
+  it("reports in_progress as soon as one job runs", () => {
+    expect(
+      resolveRunStatus("queued", ["completed", "in_progress", "queued"]),
+    ).toBe("in_progress");
+    expect(resolveRunStatus("pending", ["in_progress"])).toBe("in_progress");
+  });
+
+  it("reports queued while every unfinished job waits for a runner", () => {
+    expect(resolveRunStatus("in_progress", ["completed", "queued"])).toBe(
+      "queued",
+    );
+    expect(resolveRunStatus("queued", ["queued", "queued"])).toBe("queued");
+  });
+
+  it("keeps approval states until a job actually runs", () => {
+    expect(resolveRunStatus("waiting", ["waiting", "queued"])).toBe("waiting");
+    expect(resolveRunStatus("pending", ["queued"])).toBe("pending");
+    expect(resolveRunStatus("requested", ["queued"])).toBe("requested");
+    expect(resolveRunStatus("in_progress", ["completed", "waiting"])).toBe(
+      "waiting",
+    );
+  });
+
+  it("keeps completed runs and runs without job data unchanged", () => {
+    expect(resolveRunStatus("completed", ["in_progress"])).toBe("completed");
+    expect(resolveRunStatus("queued", [])).toBe("queued");
+    expect(resolveRunStatus("in_progress", ["completed", "completed"])).toBe(
+      "in_progress",
+    );
   });
 });
 

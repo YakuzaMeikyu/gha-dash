@@ -35,6 +35,12 @@ const testDir = join(tmpdir(), `gha-dash-test-active-${process.pid}`);
 beforeEach(() => {
   vi.stubEnv("XDG_CONFIG_HOME", testDir);
   vi.stubEnv("APPDATA", testDir);
+  server.use(
+    http.get(
+      "https://api.github.com/repos/owner/repo/actions/runs/:runId/jobs",
+      () => HttpResponse.json({ total_count: 0, jobs: [] }),
+    ),
+  );
 });
 
 afterEach(async () => {
