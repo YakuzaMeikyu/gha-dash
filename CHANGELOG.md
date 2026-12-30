@@ -12,6 +12,7 @@
 ### Maintenance
 
 - **Node.js 26 baseline** — supported runtime (`engines.node`), CI matrix, release/publish toolchain (Node 26.15.1 / npm 11.21.3), server build target and docs now use Node 26, with `.nvmrc` pinning the major version.
+- **CI matrix without macOS** — `build.yml` tests Node 26 on Ubuntu and Windows only, so PR checks no longer depend on macOS runners.
 
 ### Fixes
 
