@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "features": {
+    "autoscaling-pfk": {
+      "description": "Runner pool autoscaling control and project-framework-kit integration",
+      "finishCondition": "启用某个 runner 池策略后，排队 job 触发该池的 scale command 并传入目标容量，/api/autoscaling 与 Runners 页面展示目标/容量/动作；仓库的禁止注释 lint、格式、构建与测试通过。",
+      "checks": [
+        {
+          "name": "格式检查",
+          "run": "npm run fmt:check",
+          "timeoutSeconds": 180
+        },
+        {
+          "name": "禁止注释 lint 与 ESLint",
+          "run": "npm run lint",
+          "timeoutSeconds": 180
+        },
+        {
+          "name": "构建",
+          "run": "npm run build",
+          "timeoutSeconds": 180
+        },
+        {
+          "name": "单元与路由测试",
+          "run": "npm test",
+          "timeoutSeconds": 300
+        },
+        {
+          "name": "自动扩容真实进程流程",
+          "run": "node scripts/verify-autoscaling.mjs",
+          "timeoutSeconds": 120
+        }
+      ],
+      "artifacts": ["dist/cli.js"]
+    }
+  }
+}

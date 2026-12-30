@@ -66,6 +66,19 @@ client types, including `AppConfig`, `WorkflowRun`, `RunStatus`, and
 | `/api/refresh/:owner/:repo`      | POST   | Refresh single repo, returns updated data           |
 | `/api/dispatch/:owner/:repo/:id` | GET    | Dispatch form metadata (inputs, default branch)     |
 | `/api/dispatch/:owner/:repo/:id` | POST   | Trigger workflow dispatch                           |
+| `/api/runners`                   | GET    | Runner pools and queue view per watched repo        |
+| `/api/autoscaling`               | GET    | Autoscaling config and last pool status             |
+| `/api/autoscaling`               | PUT    | Validate and save autoscaling policies              |
+| `/api/autoscaling/reconcile`     | POST   | Run one autoscaling reconcile immediately           |
+
+## Autoscaling
+
+`src/services/jobs.ts` lists incomplete jobs from active workflow runs,
+`src/services/autoscaler.ts` validates policies, matches jobs to pool labels,
+plans scale actions and runs the configured scale command, and `src/state.ts`
+owns the reconcile loop, status cache and cooldown state. Policies live in
+`AppConfig.autoscale`; the Runners page edits them and shows status. See
+[AUTOSCALING.md](AUTOSCALING.md).
 
 ## Frontend Architecture
 

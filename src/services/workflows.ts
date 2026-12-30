@@ -18,7 +18,6 @@ export function groupRunsByRepo(state: AppState): RepoGroup[] {
     const typed = entry as CacheEntry<WorkflowRun[]>;
     if (typed.data.length === 0 && !typed.error) continue;
 
-    // Filter out hidden workflows
     const runs =
       hidden.length > 0
         ? typed.data.filter((run) => {
@@ -27,7 +26,6 @@ export function groupRunsByRepo(state: AppState): RepoGroup[] {
           })
         : typed.data;
 
-    // Skip repo entirely if all its runs were hidden
     if (runs.length === 0 && !typed.error) continue;
 
     groups.push({

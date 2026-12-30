@@ -42,6 +42,10 @@ the UI or through environment variables.
 - **Runner pools** — self-hosted runners grouped by their custom pool labels
   (for example `ci-checks`) with idle/busy/offline capacity, plus the
   queued and currently running runs from the watched repositories
+- **Autoscaling** — per-pool policies watch queued jobs, compute a target
+  runner count between min and max, and run a configurable scale command to
+  start or stop runner containers; see
+  [docs/AUTOSCALING.md](docs/AUTOSCALING.md)
 - Trigger `workflow_dispatch` workflows with typed input forms
 - Dark mode (automatic via OS preference)
 - Works immediately — discovers your repos on first run, no config needed
@@ -84,8 +88,12 @@ different directory.
 | `rateBudgetPct`   | `50`             | Max percentage of rate limit to use per refresh cycle.     |
 | `hiddenWorkflows` | `["dependabot"]` | Hide workflows whose name contains any of these.           |
 | `port`            | `3131`           | Server port.                                               |
+| `autoscale`       | disabled         | Per-pool autoscaling policies and scale commands.          |
 
 Use the Settings page to add/remove repos and configure options interactively.
+Configure autoscaling policies on the Runners page; see
+[docs/AUTOSCALING.md](docs/AUTOSCALING.md) for the policy model, scale-command
+environment variables and examples.
 
 Environment variables (useful for local deployments and containers):
 
@@ -221,6 +229,20 @@ npm run build     # production build → dist/
 `npm run dev` opens `http://localhost:5173` automatically. The Vite dev
 server proxies API requests to Express on port 3131. In production
 (`node dist/cli.js`), everything is served from a single port.
+
+The repository uses [project-framework-kit](https://github.com/YakuzaMeikyu/project-framework-kit)
+(`pfk`) through the npm package `@yakuzaryo/project-framework-kit` for
+verification, no-comment lint and state-machine evidence:
+
+```bash
+npm run lint                  # pfk lint + eslint
+npm run verify -- doctor      # environment, config and no-comment lint
+npm run verify -- run --feature autoscaling-pfk
+npm run state-machine -- validate state-machine-evidence/acceptance/<id>/acceptance.yaml
+```
+
+Agent and contributor rules live in [AGENTS.md](AGENTS.md); development skills
+are in `.agents/skills/`.
 
 ## Acknowledgments
 

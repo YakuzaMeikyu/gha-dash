@@ -31,7 +31,6 @@ function makeRun(overrides: Partial<WorkflowRun> = {}): WorkflowRun {
   };
 }
 
-/** Helper: wrap runs as a single-repo entry for computeNextRefresh */
 function entries(repo: string, runs: WorkflowRun[]): [string, WorkflowRun[]][] {
   return [[repo, runs]];
 }
@@ -61,7 +60,7 @@ describe("median", () => {
 });
 
 describe("computeNextRefresh", () => {
-  const configuredInterval = 3_600_000; // 1 hour
+  const configuredInterval = 3_600_000;
 
   it("returns configured interval with no active repos when idle", () => {
     const runs = [makeRun({ status: "completed" })];
@@ -82,7 +81,7 @@ describe("computeNextRefresh", () => {
 
   it("uses duration history to compute expected completion", () => {
     const now = Date.now();
-    const startedAt = new Date(now - 200_000).toISOString(); // started 200s ago
+    const startedAt = new Date(now - 200_000).toISOString();
     const runs = [
       makeRun({
         status: "in_progress",
@@ -91,7 +90,7 @@ describe("computeNextRefresh", () => {
         workflowPath: ".github/workflows/ci.yml",
       }),
     ];
-    const durations = { ".github/workflows/ci.yml": [300_000] }; // typically 300s
+    const durations = { ".github/workflows/ci.yml": [300_000] };
 
     const result = computeNextRefresh(
       entries("owner/repo", runs),
@@ -100,7 +99,6 @@ describe("computeNextRefresh", () => {
       now,
     );
 
-    // Expected completion in ~100s
     expect(result.delayMs).toBeGreaterThan(90_000);
     expect(result.delayMs).toBeLessThan(110_000);
     expect(result.activeRepos).toEqual(["owner/repo"]);
@@ -108,7 +106,7 @@ describe("computeNextRefresh", () => {
 
   it("uses default duration when no history exists", () => {
     const now = Date.now();
-    const startedAt = new Date(now - 100_000).toISOString(); // started 100s ago
+    const startedAt = new Date(now - 100_000).toISOString();
     const runs = [
       makeRun({
         status: "queued",
@@ -124,7 +122,6 @@ describe("computeNextRefresh", () => {
       now,
     );
 
-    // Default 300s - 100s elapsed = 200s
     expect(result.delayMs).toBeGreaterThan(190_000);
     expect(result.delayMs).toBeLessThan(210_000);
     expect(result.activeRepos).toEqual(["owner/repo"]);
@@ -152,7 +149,7 @@ describe("computeNextRefresh", () => {
 
   it("returns minimum interval when past expected completion", () => {
     const now = Date.now();
-    const startedAt = new Date(now - 600_000).toISOString(); // started 10min ago
+    const startedAt = new Date(now - 600_000).toISOString();
     const runs = [
       makeRun({
         status: "in_progress",
@@ -161,7 +158,7 @@ describe("computeNextRefresh", () => {
         workflowPath: ".github/workflows/ci.yml",
       }),
     ];
-    const durations = { ".github/workflows/ci.yml": [300_000] }; // typically 5min
+    const durations = { ".github/workflows/ci.yml": [300_000] };
 
     const result = computeNextRefresh(
       entries("owner/repo", runs),
@@ -180,13 +177,13 @@ describe("computeNextRefresh", () => {
       makeRun({
         status: "in_progress",
         conclusion: null,
-        startedAt: new Date(now - 250_000).toISOString(), // 250s ago → 50s left
+        startedAt: new Date(now - 250_000).toISOString(),
         workflowPath: ".github/workflows/ci.yml",
       }),
       makeRun({
         status: "queued",
         conclusion: null,
-        startedAt: new Date(now - 100_000).toISOString(), // 100s ago → 200s left
+        startedAt: new Date(now - 100_000).toISOString(),
         workflowPath: ".github/workflows/deploy.yml",
       }),
     ];
@@ -202,7 +199,6 @@ describe("computeNextRefresh", () => {
       now,
     );
 
-    // Should pick the closer one (~50s), but clamped to minimum
     expect(result.delayMs).toBeGreaterThanOrEqual(MIN_REFRESH_INTERVAL_MS);
     expect(result.delayMs).toBeLessThan(60_000);
     expect(result.activeRepos).toEqual(["owner/repo"]);
@@ -228,7 +224,6 @@ describe("computeNextRefresh", () => {
       now,
     );
 
-    // 300s - 100s = 200s
     expect(result.delayMs).toBeGreaterThan(190_000);
     expect(result.delayMs).toBeLessThan(210_000);
     expect(result.activeRepos).toEqual(["owner/repo"]);
@@ -240,11 +235,11 @@ describe("computeNextRefresh", () => {
       makeRun({
         status: "queued",
         conclusion: null,
-        startedAt: new Date(now).toISOString(), // just started
+        startedAt: new Date(now).toISOString(),
         workflowPath: ".github/workflows/ci.yml",
       }),
     ];
-    const durations = { ".github/workflows/ci.yml": [7_200_000] }; // 2 hours
+    const durations = { ".github/workflows/ci.yml": [7_200_000] };
 
     const result = computeNextRefresh(
       entries("owner/repo", runs),
@@ -279,7 +274,6 @@ describe("computeNextRefresh", () => {
       now,
     );
 
-    // 300s - 280s = 20s, above minimum
     expect(result.delayMs).toBeGreaterThanOrEqual(MIN_REFRESH_INTERVAL_MS);
     expect(result.delayMs).toBeLessThan(30_000);
     expect(result.activeRepos).toEqual(["owner/active-repo"]);

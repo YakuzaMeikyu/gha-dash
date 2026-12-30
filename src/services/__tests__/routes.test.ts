@@ -31,7 +31,6 @@ const mockRefreshRuns = vi.fn();
 const mockRefreshRepo = vi.fn();
 const mockRefreshAvailableRepos = vi.fn();
 
-// Minimal EventEmitter for SSE tests
 const { EventEmitter } = await import("node:events");
 const mockStateEvents = new EventEmitter();
 
@@ -46,6 +45,11 @@ vi.mock("../../state.js", () => ({
       rateLimitFloor: 500,
       rateBudgetPct: 50,
       port: 3131,
+      autoscale: {
+        enabled: false,
+        intervalSeconds: 30,
+        pools: [],
+      },
     },
     octokit: {},
     username: "testuser",
@@ -60,9 +64,24 @@ vi.mock("../../state.js", () => ({
     mockRefreshAvailableRepos(...args),
   refreshRuns: (...args: unknown[]) => mockRefreshRuns(...args),
   refreshRepo: (...args: unknown[]) => mockRefreshRepo(...args),
+  getAutoscaleStatus: () => ({
+    enabled: false,
+    intervalSeconds: 30,
+    running: false,
+    checkedAt: null,
+    error: "Autoscaling is disabled",
+    pools: [],
+  }),
+  reconcileAutoscaling: async () => ({
+    enabled: false,
+    intervalSeconds: 30,
+    running: false,
+    checkedAt: null,
+    error: "Autoscaling is disabled",
+    pools: [],
+  }),
 }));
 
-// Must import createApp after the mock is set up
 const { createApp } = await import("../../server.js");
 
 describe("API routes", () => {
@@ -150,13 +169,13 @@ describe("API routes", () => {
         let buf = "";
         res.on("data", (chunk) => {
           buf += chunk.toString();
-          // Got the initial message — done
+
           req.destroy();
           resolve(buf);
         });
       });
       req.on("error", (err) => {
-        if (err.message.includes("socket hang up")) return; // expected after destroy
+        if (err.message.includes("socket hang up")) return;
         reject(err);
       });
     });

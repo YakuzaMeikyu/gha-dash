@@ -5,8 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # The version bump comes from the "## [Unreleased (patch|minor|major)]"
-  # heading in CHANGELOG.md.
+
   workflow_dispatch:
 
 permissions:
@@ -28,12 +27,12 @@ jobs:
 
     steps:
       - name: Checkout the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: ${{ matrix.node-version }}
           package-manager-cache: false
@@ -61,6 +60,10 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Verify framework manifest
+        if: matrix.os == 'ubuntu-latest'
+        run: npm run verify -- run --feature autoscaling-pfk
 
       - name: Smoke-test the packed CLI
         run: |
@@ -108,7 +111,7 @@ jobs:
 
     steps:
       - name: Checkout the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -151,13 +154,13 @@ jobs:
 
     steps:
       - name: Checkout the commit being released
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Read the Unreleased heading
         id: bump
-        uses: photostructure/changelog-release-action@2319f91de9a32bccbb3996cd674df93ba5160d1a # v0.2.0
+        uses: photostructure/changelog-release-action@2319f91de9a32bccbb3996cd674df93ba5160d1a
         with:
           command: bump
 
@@ -170,19 +173,17 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
     concurrency:
       group: ${{ github.repository }}-release
-      # GitHub's default permits one pending run. actionlint 1.7.12 predates
-      # the equivalent explicit "queue: single" syntax.
+
       cancel-in-progress: false
     permissions:
-      contents: write # Push the signed release commit and annotated tag.
+      contents: write
 
     steps:
       - name: Checkout the tested commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
-          # The isolated release job must push. It installs no dependencies and
-          # has neither npm credentials nor OIDC publishing authority.
+
           persist-credentials: true
 
       - name: Verify the release source
@@ -201,7 +202,7 @@ jobs:
           fi
 
       - name: Install the release Node.js toolchain
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 26.15.1
           package-manager-cache: false
@@ -212,7 +213,7 @@ jobs:
           [[ "$(npm --version)" == "11.21.3" ]]
 
       - name: Set up SSH signing
-        uses: photostructure/git-ssh-signing-action@abd2a642ab7d704f66193472b47c72375d85a0c1 # v2.0.1
+        uses: photostructure/git-ssh-signing-action@abd2a642ab7d704f66193472b47c72375d85a0c1
         with:
           ssh-signing-key: ${{ secrets.SSH_SIGNING_KEY }}
           git-user-name: ${{ secrets.GIT_USER_NAME }}
@@ -264,7 +265,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Stamp the release section of CHANGELOG.md
-        uses: photostructure/changelog-release-action@2319f91de9a32bccbb3996cd674df93ba5160d1a # v0.2.0
+        uses: photostructure/changelog-release-action@2319f91de9a32bccbb3996cd674df93ba5160d1a
         with:
           command: stamp
           tag: ${{ steps.version.outputs.tag }}
@@ -291,11 +292,9 @@ jobs:
     runs-on: ubuntu-24.04
     needs: release
     permissions:
-      actions: write # Dispatch publish.yaml at the newly created tag.
+      actions: write
 
     steps:
-      # GITHUB_TOKEN-created tag events do not start another workflow. Keeping
-      # dispatch separate makes an API failure rerunnable without another bump.
       - name: Start the tag-bound publishing workflow
         env:
           GH_TOKEN: ${{ github.token }}

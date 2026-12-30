@@ -5,7 +5,7 @@ describe("Cache", () => {
   let cache: Cache<string[]>;
 
   beforeEach(() => {
-    cache = new Cache<string[]>(60); // 60s TTL
+    cache = new Cache<string[]>(60);
   });
 
   it("returns undefined for missing keys", () => {

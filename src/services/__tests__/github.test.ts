@@ -52,8 +52,8 @@ describe("extractToken", () => {
     let calls = 0;
     mockExecSync.mockImplementation((() => {
       calls++;
-      if (calls === 1) return "/usr/bin/gh\n"; // which gh
-      throw new Error("not logged in"); // gh auth token
+      if (calls === 1) return "/usr/bin/gh\n";
+      throw new Error("not logged in");
     }) as unknown as typeof execSync);
 
     expect(() => extractToken()).toThrow(

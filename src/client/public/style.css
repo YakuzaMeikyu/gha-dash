@@ -112,7 +112,6 @@ code {
   outline-offset: 2px;
 }
 
-/* Header */
 header {
   position: sticky;
   top: 0;
@@ -259,7 +258,6 @@ header nav a {
   animation: spin 0.6s linear infinite;
 }
 
-/* Dashboard */
 .dashboard {
   max-width: 1600px;
   margin: 0 auto;
@@ -373,7 +371,6 @@ header nav a {
   accent-color: var(--link);
 }
 
-/* Tables */
 .table-wrap {
   overflow-x: auto;
   border: 1px solid var(--border);
@@ -455,7 +452,6 @@ th.sort-desc::after {
   text-decoration: none;
 }
 
-/* Repo group header */
 .repo-header {
   cursor: pointer;
   user-select: none;
@@ -493,7 +489,6 @@ th.sort-desc::after {
   font-size: 9px;
 }
 
-/* Repository link */
 .repo-links {
   display: inline-flex;
   gap: 6px;
@@ -521,7 +516,6 @@ th.sort-desc::after {
   flex-shrink: 0;
 }
 
-/* Collapsed status dots */
 .status-dots {
   display: inline-flex;
   align-items: center;
@@ -614,7 +608,6 @@ th.sort-desc::after {
   }
 }
 
-/* Status badges */
 .status-badge {
   display: inline-flex;
   align-items: center;
@@ -678,7 +671,6 @@ th.sort-desc::after {
   color: var(--neutral);
 }
 
-/* Message column truncation */
 .message-col {
   max-width: 320px;
   overflow: hidden;
@@ -710,7 +702,6 @@ th.sort-desc::after {
   text-decoration: none;
 }
 
-/* Error states */
 .error-badge {
   margin-left: 8px;
   font-size: 12px;
@@ -770,7 +761,6 @@ th.sort-desc::after {
   text-align: right;
 }
 
-/* Settings page */
 .settings {
   max-width: 840px;
   margin: 0 auto;
@@ -1000,7 +990,6 @@ th.sort-desc::after {
   margin-top: 0;
 }
 
-/* Dispatch */
 .btn-dispatch {
   display: inline-flex;
   align-items: center;
@@ -1096,13 +1085,11 @@ th.sort-desc::after {
   color: var(--failure);
 }
 
-/* Header navigation hover */
 .nav-link:hover {
   color: var(--text);
   text-decoration: none;
 }
 
-/* Small buttons */
 .btn-small {
   display: inline-flex;
   align-items: center;
@@ -1137,7 +1124,6 @@ th.sort-desc::after {
   color: var(--failure);
 }
 
-/* Status icons */
 .status-icon {
   display: inline-flex;
   align-items: center;
@@ -1195,7 +1181,6 @@ th.sort-desc::after {
   background: currentColor;
 }
 
-/* Run detail */
 .run-detail,
 .runners-page {
   max-width: 1320px;
@@ -1431,7 +1416,6 @@ th.sort-desc::after {
   font-size: 13px;
 }
 
-/* Runners */
 .page-title-row {
   display: flex;
   flex-wrap: wrap;
@@ -1594,7 +1578,130 @@ th.sort-desc::after {
   color: var(--neutral);
 }
 
-/* Footer */
+.autoscale-section {
+  margin-bottom: 22px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  box-shadow: var(--shadow-sm);
+}
+.autoscale-section .section-title-row {
+  align-items: flex-start;
+  margin-top: 0;
+}
+.autoscale-section .section-title-row .hint {
+  max-width: 680px;
+  margin-top: 3px;
+}
+.autoscale-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.autoscale-state {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.autoscale-enabled {
+  background: var(--success-bg);
+  color: var(--success);
+}
+.autoscale-disabled {
+  background: var(--neutral-bg);
+  color: var(--neutral);
+}
+.autoscale-error {
+  color: var(--failure);
+  font-size: 12px;
+}
+.autoscale-action {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--neutral-bg);
+  color: var(--neutral);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.autoscale-action-scale-up {
+  background: var(--pending-bg);
+  color: var(--pending);
+}
+.autoscale-action-scale-down,
+.autoscale-action-prune {
+  background: var(--success-bg);
+  color: var(--success);
+}
+.autoscale-reason {
+  display: inline-block;
+  margin-left: 6px;
+}
+.autoscale-editor {
+  margin-top: 8px;
+}
+.autoscale-global-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+.autoscale-global-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.autoscale-global-row input[type="number"] {
+  width: 110px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+}
+.autoscale-global-row input[type="checkbox"] {
+  accent-color: var(--link);
+}
+.autoscale-edit-table td {
+  vertical-align: top;
+}
+.autoscale-edit-table input:not([type="checkbox"]) {
+  width: 100%;
+  min-width: 76px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+.autoscale-edit-table td:nth-child(7) {
+  min-width: 220px;
+}
+.autoscale-editor-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+}
+.autoscale-status-table .autoscale-reason {
+  display: block;
+  margin-left: 0;
+  margin-top: 2px;
+}
+.autoscale-reason:empty {
+  display: none;
+}
+
 .app-footer {
   margin-top: auto;
   padding: 20px 24px;
@@ -1613,7 +1720,6 @@ th.sort-desc::after {
   color: var(--link);
 }
 
-/* Focus states */
 input[type="text"]:focus,
 input[type="number"]:focus,
 select:focus {
@@ -1622,7 +1728,6 @@ select:focus {
   box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
-/* Responsive */
 @media (max-width: 768px) {
   body {
     font-size: 13px;

@@ -8,22 +8,15 @@ export const ACTIVE_STATUSES = new Set([
   "requested",
 ]);
 export const MIN_REFRESH_INTERVAL_MS = 15_000;
-export const DEFAULT_EXPECTED_DURATION_MS = 300_000; // 5 minutes
+export const DEFAULT_EXPECTED_DURATION_MS = 300_000;
 export const MAX_DURATION_SAMPLES = 5;
 
 export interface AdaptiveRefreshResult {
   delayMs: number;
-  /** Repos with active runs that should be refreshed. Empty = no active runs (idle). */
+
   activeRepos: string[];
 }
 
-/**
- * Compute the delay until the next targeted refresh based on active workflow
- * runs and their historical durations. Returns configuredIntervalMs with no
- * active repos when idle. When active runs exist, returns the time until the
- * earliest expected completion (clamped to [MIN_REFRESH_INTERVAL_MS,
- * configuredIntervalMs]) and the set of repos that have active runs.
- */
 export function computeNextRefresh(
   cachedRuns: Iterable<[string, WorkflowRun[]]>,
   workflowDurations: Record<string, number[]>,
@@ -61,7 +54,6 @@ export function computeNextRefresh(
   return { delayMs, activeRepos: [...activeRepoSet] };
 }
 
-/** Returns the median of a number array, or undefined if empty. */
 export function median(values: number[]): number | undefined {
   if (values.length === 0) return undefined;
   const sorted = [...values].sort((a, b) => a - b);
@@ -71,10 +63,6 @@ export function median(values: number[]): number | undefined {
     : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-/**
- * Update workflow duration history with newly completed runs. Returns a new
- * map if any updates were made, or null if nothing changed.
- */
 export function updateDurationHistory(
   current: Record<string, number[]>,
   completedRuns: WorkflowRun[],
@@ -88,9 +76,6 @@ export function updateDurationHistory(
     const key = run.workflowPath;
     const existing = result[key] ?? [];
 
-    // Skip if the last recorded duration matches — catches the common case of the
-    // same completed run appearing in consecutive fetches. Can also skip a genuinely
-    // different run with an identical duration, but losing one sample out of 5 is fine.
     if (existing.length > 0 && existing[existing.length - 1] === run.duration)
       continue;
 

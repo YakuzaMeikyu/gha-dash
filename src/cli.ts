@@ -13,13 +13,12 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 function getVersion(): string {
-  // In production (dist/), package.json is one level up
   for (const dir of [__dirname, join(__dirname, "..")]) {
     try {
       const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"));
       return pkg.version;
     } catch {
-      // try next
+      continue;
     }
   }
   return "unknown";
@@ -73,9 +72,7 @@ function openBrowser(url: string): void {
         ? "start"
         : "xdg-open";
 
-  exec(`${cmd} ${url}`, () => {
-    // Ignore errors — browser open is best-effort
-  });
+  exec(`${cmd} ${url}`, () => {});
 }
 
 async function main() {

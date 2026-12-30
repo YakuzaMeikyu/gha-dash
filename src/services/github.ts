@@ -40,10 +40,6 @@ export function createOctokit(token: string): Octokit {
   return new Octokit({ auth: token, baseUrl: getApiBaseUrl() });
 }
 
-/**
- * Create the Actions-runs client. Runs are monitoring state, so every request
- * must bypass conditional and intermediary caches; see issue #4.
- */
 export function createRunsOctokit(token: string): Octokit {
   const octokit = createOctokit(token);
 
@@ -131,10 +127,6 @@ export async function fetchRepoMeta(
   };
 }
 
-/**
- * Fetch the set of workflow IDs that currently exist in the repo.
- * Used to filter out runs for deleted workflow files.
- */
 export async function fetchActiveWorkflowIds(
   octokit: Octokit,
   owner: string,
@@ -143,9 +135,6 @@ export async function fetchActiveWorkflowIds(
   const ids = new Set<number>();
   let page = 1;
 
-  // Do not use octokit.paginate here. It mutates response.data while
-  // normalizing the workflows collection, which also mutates the ETag hook's
-  // cached object and turns later 304 responses into an empty collection.
   while (true) {
     const { data } = await octokit.actions.listRepoWorkflows({
       owner,
@@ -184,7 +173,6 @@ export interface ApiWorkflowRun {
   actor?: { login?: string | null } | null;
 }
 
-/** Map a GitHub API workflow run into the dashboard's run shape. */
 export function toWorkflowRun(
   owner: string,
   repo: string,
@@ -208,7 +196,6 @@ export function toWorkflowRun(
         new Date(run.run_started_at ?? run.created_at).getTime()
       : Date.now() - new Date(run.run_started_at ?? run.created_at).getTime();
 
-  // Derive workflow name from path: .github/workflows/build.yml → "build"
   const path = run.path ?? "";
   const fileName =
     path
@@ -238,10 +225,6 @@ export function toWorkflowRun(
   };
 }
 
-/**
- * Fetch the statuses of the jobs from the latest attempt of a workflow run.
- * Paginates because matrix workflows can have more jobs than one page.
- */
 async function fetchLatestJobStatuses(
   octokit: Octokit,
   owner: string,
@@ -270,31 +253,18 @@ async function fetchLatestJobStatuses(
   return statuses;
 }
 
-/**
- * Fetch workflow runs for a repo. Returns all active runs (queued, in_progress,
- * waiting, pending, requested) plus the latest completed run per workflow. If
- * activeWorkflowIds is provided, filters out runs for deleted/disabled workflows.
- */
 export async function fetchWorkflowRuns(
   runsOctokit: Octokit,
   owner: string,
   repo: string,
   activeWorkflowIds?: Set<number>,
 ): Promise<WorkflowRun[]> {
-  // This endpoint has served stale queued/in_progress bodies under conditional
-  // requests. Callers pass the dedicated client that has no ETag hook.
   const { data } = await runsOctokit.actions.listWorkflowRunsForRepo({
     owner,
     repo,
     per_page: 100,
   });
 
-  // GitHub's workflow-run and check-suite aggregates both lag the jobs they
-  // describe: a run can still say queued while one of its jobs is running, and
-  // a suite can say in_progress while every job waits for a runner. Resolve
-  // active runs from their latest jobs; consult the check suite when those jobs
-  // have all finished (for the run conclusion) or when jobs cannot be read.
-  // Fall back to the workflow-run response on any API failure.
   const apiLimit = pLimit(API_CONCURRENCY);
   const resolvedRuns = await Promise.all(
     data.workflow_runs.map(async (run) => {
@@ -309,7 +279,7 @@ export async function fetchWorkflowRuns(
             fetchLatestJobStatuses(runsOctokit, owner, repo, run.id),
           );
         } catch {
-          // Restricted tokens may not be able to list jobs; fall back below.
+          updatedAt = run.updated_at;
         }
 
         const hasActiveJob =
@@ -333,7 +303,7 @@ export async function fetchWorkflowRuns(
               conclusion = suite.conclusion ?? conclusion;
               updatedAt = suite.updated_at ?? updatedAt;
             } catch {
-              // The Actions read permission may not include check-suite access.
+              updatedAt = run.updated_at;
             }
           }
           status = resolveRunStatus(status, jobStatuses);
@@ -344,18 +314,14 @@ export async function fetchWorkflowRuns(
     }),
   );
 
-  // Keep all active runs + latest completed run per workflow.
-  // Runs are sorted newest-first by the API.
   const results: WorkflowRun[] = [];
   const seenCompleted = new Set<number>();
 
   for (const { run, status, conclusion, updatedAt } of resolvedRuns) {
-    // Skip deleted/disabled workflows
     if (activeWorkflowIds && !activeWorkflowIds.has(run.workflow_id)) continue;
 
     const isActive = ACTIVE_STATUSES.has(status ?? "");
 
-    // For completed runs, keep only the latest per workflow
     if (!isActive) {
       if (seenCompleted.has(run.workflow_id)) continue;
       seenCompleted.add(run.workflow_id);
@@ -373,26 +339,12 @@ export interface FetchResult {
   runs: Map<string, WorkflowRun[]>;
   canPush: Map<string, boolean>;
   errors: Map<string, string>;
-  /** Branches discovered during this fetch (to persist to config) */
+
   discoveredBranches: Record<string, string>;
-  /**
-   * Active workflow IDs per repo. Captured during the full refresh so that
-   * subsequent active polls (refreshRepoActive) can filter out runs for
-   * deleted workflows without re-fetching the workflow list.
-   */
+
   workflowIds: Map<string, Set<number>>;
 }
 
-/**
- * Fetch runs for repos in parallel, capped at API_CONCURRENCY.
- * In steady state, each repo costs 1 baseline counted API call: one uncached
- * actions/runs request. Each active run adds one uncached jobs request so
- * queued and running runs stay distinct, plus a check-suite request when its
- * jobs finish or are unavailable. Repo metadata and active workflows use
- * conditional requests. The panel only calls Actions and repository metadata
- * endpoints; it never calls Pull requests or Issues APIs.
- * If maxRepos is set, only fetches that many repos (for budget throttling).
- */
 export async function fetchAllRuns(
   octokit: Octokit,
   runsOctokit: Octokit,
@@ -407,8 +359,6 @@ export async function fetchAllRuns(
   const discoveredBranches: Record<string, string> = {};
   const workflowIds = new Map<string, Set<number>>();
 
-  // If budget-limited, take a subset. Rotate by using a time-based offset
-  // so different repos get refreshed each cycle.
   let reposToFetch = repos;
   if (maxRepos !== undefined && maxRepos < repos.length) {
     const offset = Math.floor(Date.now() / 1000) % repos.length;
@@ -451,11 +401,6 @@ export async function fetchAllRuns(
 export async function fetchRateLimit(
   octokit: Octokit,
 ): Promise<{ remaining: number; limit: number }> {
-  // GitHub sends `Cache-Control: no-cache` and no ETag on /rate_limit (the
-  // body is volatile by definition). Skip the ETag cache so this doesn't
-  // pollute the noEtagResponses counter or attempt to cache an uncacheable
-  // response. /rate_limit is also exempt from quota, so caching would be
-  // pointless even if it were possible.
   const { data } = await octokit.rateLimit.get({
     headers: { [SKIP_ETAG_CACHE_HEADER]: "1" },
   });

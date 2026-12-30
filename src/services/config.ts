@@ -1,7 +1,13 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type AppConfig, type CacheEntry, defaultConfig } from "../types.js";
+import {
+  type AppConfig,
+  type AutoscaleConfig,
+  type CacheEntry,
+  defaultAutoscaleConfig,
+  defaultConfig,
+} from "../types.js";
 
 export function getConfigDir(): string {
   const override = process.env.GHA_DASH_CONFIG_DIR?.trim();
@@ -24,7 +30,6 @@ export function getListenHost(): string {
   return "127.0.0.1";
 }
 
-/** Repositories pinned by GHA_DASH_REPOS (comma-separated), or null. */
 export function envRepos(): string[] | null {
   const raw = process.env.GHA_DASH_REPOS?.trim();
   if (!raw) return null;
@@ -50,12 +55,34 @@ function cachePath(): string {
   return join(getConfigDir(), "cache.json");
 }
 
+function resolveAutoscaleConfig(raw: unknown): AutoscaleConfig {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...defaultAutoscaleConfig, pools: [] };
+  }
+  const value = raw as Partial<AutoscaleConfig>;
+  return {
+    enabled: value.enabled === true,
+    intervalSeconds:
+      typeof value.intervalSeconds === "number"
+        ? value.intervalSeconds
+        : defaultAutoscaleConfig.intervalSeconds,
+    pools: Array.isArray(value.pools) ? value.pools : [],
+  };
+}
+
 export async function readConfig(): Promise<AppConfig> {
-  let config: AppConfig = { ...defaultConfig };
+  let config: AppConfig = {
+    ...defaultConfig,
+    autoscale: { ...defaultAutoscaleConfig, pools: [] },
+  };
   try {
     const raw = await readFile(configPath(), "utf-8");
     const parsed = JSON.parse(raw);
-    config = { ...defaultConfig, ...parsed };
+    config = {
+      ...defaultConfig,
+      ...parsed,
+      autoscale: resolveAutoscaleConfig(parsed.autoscale),
+    };
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
       throw err;

@@ -4,6 +4,7 @@
 
 ### Features
 
+- **Runner pool autoscaling** — Runners page policies watch queued/running jobs per pool, compute a target within min/max, run a configurable scale command with `GHA_DASH_*` environment variables, enforce idle timeouts, cooldowns and offline pruning, and expose status through `/api/autoscaling`; see `docs/AUTOSCALING.md`.
 - **Run detail view** — open any run to see its jobs, steps, runner, live durations and on-demand job logs, with Re-run all jobs, Re-run failed jobs, Re-run job and Cancel run actions.
 - **Runner pools page** — self-hosted runners grouped by custom label with idle/busy/offline capacity, plus queued and running runs from the watched repositories.
 - **Local deployment options** — `GH_TOKEN`/`GITHUB_TOKEN`, `GHA_DASH_REPOS`, `GHA_DASH_CONFIG_DIR`, `GHA_DASH_PORT` and `GHA_DASH_REFRESH_INTERVAL` configure the panel without editing files; see `docs/LOCAL-CI.md`.
@@ -11,6 +12,7 @@
 
 ### Maintenance
 
+- **project-framework-kit integration** — `@yakuzaryo/project-framework-kit` is installed via npm; `npm run lint` runs `pfk lint` (no-comment lint) plus ESLint, and `npm run verify` / `npm run state-machine` provide verification manifests and evidence rendering with `.agents/skills/` and `verify.config.json`.
 - **Node.js 26 baseline** — supported runtime (`engines.node`), CI matrix, release/publish toolchain (Node 26.15.1 / npm 11.21.3), server build target and docs now use Node 26, with `.nvmrc` pinning the major version.
 - **CI matrix without macOS** — `build.yml` tests Node 26 on Ubuntu and Windows only, so PR checks no longer depend on macOS runners.
 

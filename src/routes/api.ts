@@ -4,6 +4,7 @@ import {
   type Request,
   type Response,
 } from "express";
+import { parseAutoscaleConfig } from "../services/autoscaler.js";
 import { dispatchWorkflow, getDispatchInfo } from "../services/dispatch.js";
 import {
   cancelWorkflowRun,
@@ -15,7 +16,9 @@ import {
 import { groupRunsByRepo } from "../services/workflows.js";
 import {
   getAppState,
+  getAutoscaleStatus,
   getRunners,
+  reconcileAutoscaling,
   refreshAvailableRepos,
   refreshing,
   refreshRepo,
@@ -23,12 +26,16 @@ import {
   stateEvents,
   updateConfig,
 } from "../state.js";
-import type { CacheEntry, WorkflowRun } from "../types.js";
+import {
+  defaultAutoscaleConfig,
+  type AutoscaleConfig,
+  type CacheEntry,
+  type WorkflowRun,
+} from "../types.js";
 
 export function apiRoutes(): Router {
   const router = Router();
 
-  // GET /api/workflows — grouped workflow data + errors + rate limit
   router.get("/workflows", (_req, res) => {
     const state = getAppState();
     const groups = groupRunsByRepo(state);
@@ -43,14 +50,12 @@ export function apiRoutes(): Router {
     });
   });
 
-  // GET /api/events — SSE stream for real-time updates
   router.get("/events", (req, res) => {
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
     res.flushHeaders();
 
-    // Send current refresh state immediately
     res.write(
       `data: ${JSON.stringify({ type: "refreshing", refreshing })}\n\n`,
     );
@@ -65,13 +70,11 @@ export function apiRoutes(): Router {
     });
   });
 
-  // GET /api/config — current configuration
   router.get("/config", (_req, res) => {
     const state = getAppState();
     res.json(state.config);
   });
 
-  // POST /api/config/repos/refresh — re-discover accessible repositories
   router.post("/config/repos/refresh", async (_req, res, next) => {
     try {
       await refreshAvailableRepos();
@@ -81,10 +84,18 @@ export function apiRoutes(): Router {
     }
   });
 
-  // PUT /api/config — update configuration
   router.put("/config", async (req, res, next) => {
     try {
       const body = req.body;
+      let autoscale: AutoscaleConfig | undefined;
+      if (body.autoscale !== undefined) {
+        const parsed = validateAutoscaleConfig(body.autoscale);
+        if ("error" in parsed) {
+          res.status(400).json(parsed);
+          return;
+        }
+        autoscale = parsed.config;
+      }
 
       await updateConfig({
         ...(body.repos !== undefined && { repos: body.repos }),
@@ -101,6 +112,7 @@ export function apiRoutes(): Router {
         ...(body.hiddenWorkflows !== undefined && {
           hiddenWorkflows: body.hiddenWorkflows,
         }),
+        ...(autoscale !== undefined && { autoscale }),
       });
 
       await refreshRuns();
@@ -111,7 +123,6 @@ export function apiRoutes(): Router {
     }
   });
 
-  // POST /api/refresh — trigger full refresh
   router.post("/refresh", async (_req, res, next) => {
     try {
       await refreshRuns();
@@ -127,7 +138,6 @@ export function apiRoutes(): Router {
     }
   });
 
-  // POST /api/refresh/:owner/:repo — refresh a single repo
   router.post("/refresh/:owner/:repo", async (req, res, next) => {
     try {
       const fullName = `${req.params.owner}/${req.params.repo}`;
@@ -145,7 +155,6 @@ export function apiRoutes(): Router {
     }
   });
 
-  // GET /api/dispatch/:owner/:repo/:id — dispatch form metadata
   router.get("/dispatch/:owner/:repo/:id", async (req, res, next) => {
     try {
       const { owner, repo, id } = req.params;
@@ -182,7 +191,6 @@ export function apiRoutes(): Router {
     }
   });
 
-  // POST /api/dispatch/:owner/:repo/:id — trigger dispatch
   router.post(
     "/dispatch/:owner/:repo/:id",
     requireJson,
@@ -204,7 +212,6 @@ export function apiRoutes(): Router {
           }
         }
 
-        // Handle unchecked boolean inputs (absent from body = "false")
         const run = findRun(owner, repo, workflowId);
         if (run) {
           const info = await getDispatchInfo(
@@ -252,7 +259,6 @@ export function apiRoutes(): Router {
     },
   );
 
-  // GET /api/runs/:owner/:repo/:runId — run details with jobs and steps
   router.get("/runs/:owner/:repo/:runId", async (req, res) => {
     const runId = parseId(req.params.runId);
     if (!runId) {
@@ -273,7 +279,6 @@ export function apiRoutes(): Router {
     }
   });
 
-  // POST /api/runs/:owner/:repo/:runId/rerun — re-run all or failed jobs
   router.post(
     "/runs/:owner/:repo/:runId/rerun",
     requireJson,
@@ -304,7 +309,6 @@ export function apiRoutes(): Router {
     },
   );
 
-  // POST /api/runs/:owner/:repo/:runId/cancel — cancel an active run
   router.post(
     "/runs/:owner/:repo/:runId/cancel",
     requireJson,
@@ -329,7 +333,6 @@ export function apiRoutes(): Router {
     },
   );
 
-  // POST /api/jobs/:owner/:repo/:jobId/rerun — re-run a single job
   router.post(
     "/jobs/:owner/:repo/:jobId/rerun",
     requireJson,
@@ -354,7 +357,6 @@ export function apiRoutes(): Router {
     },
   );
 
-  // GET /api/jobs/:owner/:repo/:jobId/log — download and decode a job log
   router.get("/jobs/:owner/:repo/:jobId/log", async (req, res) => {
     const jobId = parseId(req.params.jobId);
     if (!jobId) {
@@ -375,7 +377,6 @@ export function apiRoutes(): Router {
     }
   });
 
-  // GET /api/runners — self-hosted runner pools for the watched repos
   router.get("/runners", async (req, res) => {
     try {
       const data = await getRunners(req.query.refresh === "1");
@@ -384,6 +385,50 @@ export function apiRoutes(): Router {
       sendGitHubError(res, err);
     }
   });
+
+  router.get("/autoscaling", (_req, res) => {
+    const state = getAppState();
+    res.json({
+      config: state.config.autoscale ?? defaultAutoscaleConfig,
+      status: getAutoscaleStatus(),
+    });
+  });
+
+  router.put(
+    "/autoscaling",
+    requireJson,
+    requireSameOrigin,
+    async (req, res, next) => {
+      try {
+        const parsed = validateAutoscaleConfig(req.body);
+        if ("error" in parsed) {
+          res.status(400).json(parsed);
+          return;
+        }
+        await updateConfig({ autoscale: parsed.config });
+        res.json({
+          config: parsed.config,
+          status: getAutoscaleStatus(),
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/autoscaling/reconcile",
+    requireJson,
+    requireSameOrigin,
+    async (_req, res, next) => {
+      try {
+        const status = await reconcileAutoscaling();
+        res.json({ status });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   return router;
 }
@@ -394,11 +439,6 @@ function parseId(raw: string): number | null {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-/**
- * Mutation endpoints only accept JSON. A cross-site HTML form cannot send
- * application/json, so requiring it stops form-based CSRF against the local
- * panel.
- */
 function requireJson(req: Request, res: Response, next: NextFunction): void {
   if (!req.is("application/json")) {
     res
@@ -409,7 +449,6 @@ function requireJson(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
-/** Reject cross-origin browser requests; the panel is served same-origin. */
 function requireSameOrigin(
   req: Request,
   res: Response,
@@ -458,6 +497,26 @@ function sendGitHubError(res: Response, err: unknown): void {
   }
   const code = status && status >= 400 && status < 600 ? status : 500;
   res.status(code).json({ error: message });
+}
+
+function validateAutoscaleConfig(
+  raw: unknown,
+): { config: AutoscaleConfig } | { error: string; details?: string[] } {
+  const parsed = parseAutoscaleConfig(raw);
+  if (!parsed.config) {
+    return {
+      error: "Invalid autoscaling configuration",
+      details: parsed.errors,
+    };
+  }
+  const watchedRepos = getAppState().config.repos;
+  const unwatched = parsed.config.pools.find(
+    (pool) => watchedRepos.length > 0 && !watchedRepos.includes(pool.repo),
+  );
+  if (unwatched) {
+    return { error: `Pool repository is not watched: ${unwatched.repo}` };
+  }
+  return { config: parsed.config };
 }
 
 function findRun(
