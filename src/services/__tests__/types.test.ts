@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { WorkflowRun } from "../../types.js";
-import { displayStatus, formatDuration, relativeTime } from "../../types.js";
+import {
+  displayStatus,
+  formatDuration,
+  normalizeCachedRun,
+  relativeTime,
+  runIdFromHtmlUrl,
+} from "../../types.js";
 
 describe("formatDuration", () => {
   it("formats seconds only", () => {
@@ -73,5 +79,59 @@ describe("displayStatus", () => {
     );
     expect(displayStatus(run("completed", "neutral"))).toBe("neutral");
     expect(displayStatus(run("completed", "stale"))).toBe("stale");
+  });
+});
+
+describe("legacy cache normalization", () => {
+  const legacyRun = {
+    workflowId: 100,
+    workflowName: "ci",
+    repo: "owner/repo",
+    status: "completed",
+    conclusion: "success",
+    branch: "main",
+    commitSha: "abc1234",
+    commitMessage: "test",
+    duration: 60_000,
+    createdAt: "2026-12-30T01:00:00Z",
+    htmlUrl: "https://github.com/owner/repo/actions/runs/42",
+    workflowPath: ".github/workflows/ci.yml",
+    startedAt: "2026-12-30T01:00:00Z",
+  } as unknown as WorkflowRun;
+
+  it("derives the run id from the GitHub run URL", () => {
+    expect(runIdFromHtmlUrl(legacyRun.htmlUrl)).toBe(42);
+    expect(runIdFromHtmlUrl("https://github.com/owner/repo/actions")).toBe(0);
+    expect(runIdFromHtmlUrl(undefined)).toBe(0);
+  });
+
+  it("fills runId, runNumber, event and actor on runs from an older cache", () => {
+    const normalized = normalizeCachedRun(legacyRun);
+    expect(normalized).toMatchObject({
+      runId: 42,
+      runNumber: 0,
+      event: "unknown",
+      actor: null,
+    });
+    expect(normalized.htmlUrl).toBe(legacyRun.htmlUrl);
+  });
+
+  it("keeps a complete run object untouched", () => {
+    const complete: WorkflowRun = {
+      ...legacyRun,
+      runId: 42,
+      runNumber: 17,
+      event: "push",
+      actor: "octocat",
+    };
+    expect(normalizeCachedRun(complete)).toBe(complete);
+  });
+
+  it("uses zero when no run id can be derived", () => {
+    const normalized = normalizeCachedRun({
+      ...legacyRun,
+      htmlUrl: "https://github.com/owner/repo/actions",
+    });
+    expect(normalized.runId).toBe(0);
   });
 });

@@ -19,14 +19,14 @@ provide("workflows", workflows);
     <router-view />
   </main>
   <footer class="app-footer">
-    An
+    Local CI panel built on
     <a
       href="https://github.com/photostructure/gha-dash"
       target="_blank"
       rel="noopener"
-      >open source</a
+      >gha-dash</a
     >
-    project by
+    (Apache-2.0) by
     <a href="https://photostructure.com" target="_blank" rel="noopener"
       >PhotoStructure, Inc.</a
     >

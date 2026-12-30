@@ -1,7 +1,7 @@
 {
   "name": "gha-dash",
   "version": "1.0.2",
-  "description": "GitHub Actions dashboard — workflow status across multiple orgs/accounts",
+  "description": "Local GitHub Actions-style CI panel \u2014 workflow runs, job logs and self-hosted runner pools",
   "type": "module",
   "bin": {
     "gha-dash": "dist/cli.js"
@@ -48,6 +48,7 @@
   "dependencies": {
     "@octokit/rest": "^22.0.1",
     "express": "5.3.0",
+    "fflate": "^0.8.2",
     "p-limit": "7.3.3",
     "yaml": "2.9.1"
   },

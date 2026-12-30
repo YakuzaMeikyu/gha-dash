@@ -1,5 +1,5 @@
 import { execSync } from "node:child_process";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { extractToken } from "../github.js";
 
 vi.mock("node:child_process", () => ({
@@ -11,6 +11,23 @@ const mockExecSync = vi.mocked(execSync);
 describe("extractToken", () => {
   beforeEach(() => {
     mockExecSync.mockReset();
+    vi.stubEnv("GH_TOKEN", "");
+    vi.stubEnv("GITHUB_TOKEN", "");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("uses GH_TOKEN without invoking the gh CLI", () => {
+    vi.stubEnv("GH_TOKEN", "gho_env_token");
+    expect(extractToken()).toBe("gho_env_token");
+    expect(mockExecSync).not.toHaveBeenCalled();
+  });
+
+  it("falls back to GITHUB_TOKEN", () => {
+    vi.stubEnv("GITHUB_TOKEN", "gho_github_token");
+    expect(extractToken()).toBe("gho_github_token");
   });
 
   it("extracts and trims the token from gh auth token", () => {

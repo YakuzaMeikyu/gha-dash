@@ -10,6 +10,8 @@ import {
 
 function makeRun(overrides: Partial<WorkflowRun> = {}): WorkflowRun {
   return {
+    runId: 1,
+    runNumber: 1,
     workflowId: 1,
     workflowName: "ci",
     repo: "owner/repo",
@@ -23,6 +25,8 @@ function makeRun(overrides: Partial<WorkflowRun> = {}): WorkflowRun {
     htmlUrl: "https://github.com/owner/repo/actions/runs/1",
     workflowPath: ".github/workflows/ci.yml",
     startedAt: new Date().toISOString(),
+    event: "push",
+    actor: "octocat",
     ...overrides,
   };
 }

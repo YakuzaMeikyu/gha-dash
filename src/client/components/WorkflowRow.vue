@@ -18,16 +18,23 @@ const displayDuration = computed(() => {
   return now.value - new Date(props.run.startedAt).getTime();
 });
 
-function workflowUrl(run: WorkflowRun): string {
-  const file = run.workflowPath.split("/").pop();
-  return `https://github.com/${run.repo}/actions/workflows/${file}`;
+function hasLocalRun(run: WorkflowRun): boolean {
+  return typeof run.runId === "number" && run.runId > 0;
+}
+
+function runDetailUrl(run: WorkflowRun): string {
+  const [owner, repo] = run.repo.split("/");
+  return `/runs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${run.runId}`;
 }
 </script>
 
 <template>
   <tr :data-repo="run.repo">
     <td>
-      <a :href="workflowUrl(run)" target="_blank" rel="noopener">{{
+      <router-link v-if="hasLocalRun(run)" :to="runDetailUrl(run)">{{
+        run.workflowName
+      }}</router-link>
+      <a v-else :href="run.htmlUrl" target="_blank" rel="noopener">{{
         run.workflowName
       }}</a>
     </td>
@@ -39,15 +46,35 @@ function workflowUrl(run: WorkflowRun): string {
       <code>{{ run.commitSha }}</code>
     </td>
     <td class="message-col">
-      <a :href="run.htmlUrl" target="_blank" rel="noopener">{{
-        run.commitMessage
-      }}</a>
+      <router-link
+        v-if="hasLocalRun(run)"
+        :to="runDetailUrl(run)"
+        :title="run.commitMessage"
+        >{{ run.commitMessage }}</router-link
+      >
+      <a
+        v-else
+        :href="run.htmlUrl"
+        target="_blank"
+        rel="noopener"
+        :title="run.commitMessage"
+        >{{ run.commitMessage }}</a
+      >
     </td>
     <td :title="new Date(run.createdAt).toLocaleString()">
       {{ relativeTime(run.createdAt) }}
     </td>
     <td>{{ formatDuration(displayDuration) }}</td>
     <td class="actions-col">
+      <a
+        class="row-external"
+        :href="run.htmlUrl"
+        target="_blank"
+        rel="noopener"
+        :title="`Open ${run.workflowName} run on GitHub`"
+        :aria-label="`Open ${run.workflowName} run on GitHub`"
+        >&#x2197;</a
+      >
       <button
         type="button"
         class="btn-dispatch"
