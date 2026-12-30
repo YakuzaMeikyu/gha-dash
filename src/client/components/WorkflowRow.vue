@@ -29,7 +29,7 @@ function runDetailUrl(run: WorkflowRun): string {
 </script>
 
 <template>
-  <tr :data-repo="run.repo">
+  <tr class="workflow-row" :data-repo="run.repo">
     <td>
       <router-link v-if="hasLocalRun(run)" :to="runDetailUrl(run)">{{
         run.workflowName

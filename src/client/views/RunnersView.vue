@@ -150,39 +150,41 @@ onUnmounted(() => {
       <div v-if="queuedRuns.length === 0" class="empty-card">
         No runs are waiting for a runner.
       </div>
-      <table v-else class="data-table">
-        <thead>
-          <tr>
-            <th>Workflow</th>
-            <th>Repository</th>
-            <th>Branch</th>
-            <th>Commit</th>
-            <th>Status</th>
-            <th>Waiting</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="run in queuedRuns" :key="runKey(run)">
-            <td>
-              <router-link v-if="hasLocalRun(run)" :to="runLink(run)">{{
-                run.workflowName
-              }}</router-link>
-              <a v-else :href="run.htmlUrl" target="_blank" rel="noopener">{{
-                run.workflowName
-              }}</a>
-            </td>
-            <td>{{ run.repo }}</td>
-            <td>
-              <code>{{ run.branch }}</code>
-            </td>
-            <td>
-              <code>{{ run.commitSha }}</code>
-            </td>
-            <td><StatusBadge :run="run" /></td>
-            <td>{{ waitDuration(run) }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <div v-else class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Workflow</th>
+              <th>Repository</th>
+              <th>Branch</th>
+              <th>Commit</th>
+              <th>Status</th>
+              <th>Waiting</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="run in queuedRuns" :key="runKey(run)">
+              <td>
+                <router-link v-if="hasLocalRun(run)" :to="runLink(run)">{{
+                  run.workflowName
+                }}</router-link>
+                <a v-else :href="run.htmlUrl" target="_blank" rel="noopener">{{
+                  run.workflowName
+                }}</a>
+              </td>
+              <td>{{ run.repo }}</td>
+              <td>
+                <code>{{ run.branch }}</code>
+              </td>
+              <td>
+                <code>{{ run.commitSha }}</code>
+              </td>
+              <td><StatusBadge :run="run" /></td>
+              <td>{{ waitDuration(run) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
 
       <div class="section-title-row">
         <h3>Running now</h3>
@@ -191,39 +193,41 @@ onUnmounted(() => {
       <div v-if="runningRuns.length === 0" class="empty-card">
         No runs are executing right now.
       </div>
-      <table v-else class="data-table">
-        <thead>
-          <tr>
-            <th>Workflow</th>
-            <th>Repository</th>
-            <th>Branch</th>
-            <th>Commit</th>
-            <th>Status</th>
-            <th>Running for</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="run in runningRuns" :key="runKey(run)">
-            <td>
-              <router-link v-if="hasLocalRun(run)" :to="runLink(run)">{{
-                run.workflowName
-              }}</router-link>
-              <a v-else :href="run.htmlUrl" target="_blank" rel="noopener">{{
-                run.workflowName
-              }}</a>
-            </td>
-            <td>{{ run.repo }}</td>
-            <td>
-              <code>{{ run.branch }}</code>
-            </td>
-            <td>
-              <code>{{ run.commitSha }}</code>
-            </td>
-            <td><StatusBadge :run="run" /></td>
-            <td>{{ waitDuration(run) }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <div v-else class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Workflow</th>
+              <th>Repository</th>
+              <th>Branch</th>
+              <th>Commit</th>
+              <th>Status</th>
+              <th>Running for</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="run in runningRuns" :key="runKey(run)">
+              <td>
+                <router-link v-if="hasLocalRun(run)" :to="runLink(run)">{{
+                  run.workflowName
+                }}</router-link>
+                <a v-else :href="run.htmlUrl" target="_blank" rel="noopener">{{
+                  run.workflowName
+                }}</a>
+              </td>
+              <td>{{ run.repo }}</td>
+              <td>
+                <code>{{ run.branch }}</code>
+              </td>
+              <td>
+                <code>{{ run.commitSha }}</code>
+              </td>
+              <td><StatusBadge :run="run" /></td>
+              <td>{{ waitDuration(run) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </section>
 
     <div v-if="loading && !data" class="loading">Loading runner pools...</div>
@@ -307,40 +311,42 @@ onUnmounted(() => {
           <div v-if="repoData.runners.length === 0" class="empty-card">
             No self-hosted runners are registered for this repository.
           </div>
-          <table v-else class="data-table runner-table">
-            <thead>
-              <tr>
-                <th>Runner</th>
-                <th>Status</th>
-                <th>Labels</th>
-                <th>Version</th>
-                <th>Ephemeral</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="runner in repoData.runners" :key="runner.id">
-                <td>
-                  <code>{{ runner.name }}</code>
-                  <span class="hint runner-os">{{ runner.os }}</span>
-                </td>
-                <td>
-                  <span
-                    class="runner-status"
-                    :class="`runner-${runnerState(runner)}`"
-                  >
-                    {{ runnerState(runner) }}
-                  </span>
-                </td>
-                <td class="runner-labels">
-                  <code v-for="label in runner.labels" :key="label">{{
-                    label
-                  }}</code>
-                </td>
-                <td>{{ runner.version ?? "\u2014" }}</td>
-                <td>{{ runner.ephemeral ? "Yes" : "\u2014" }}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div v-else class="table-wrap">
+            <table class="data-table runner-table">
+              <thead>
+                <tr>
+                  <th>Runner</th>
+                  <th>Status</th>
+                  <th>Labels</th>
+                  <th>Version</th>
+                  <th>Ephemeral</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="runner in repoData.runners" :key="runner.id">
+                  <td>
+                    <code>{{ runner.name }}</code>
+                    <span class="hint runner-os">{{ runner.os }}</span>
+                  </td>
+                  <td>
+                    <span
+                      class="runner-status"
+                      :class="`runner-${runnerState(runner)}`"
+                    >
+                      {{ runnerState(runner) }}
+                    </span>
+                  </td>
+                  <td class="runner-labels">
+                    <code v-for="label in runner.labels" :key="label">{{
+                      label
+                    }}</code>
+                  </td>
+                  <td>{{ runner.version ?? "\u2014" }}</td>
+                  <td>{{ runner.ephemeral ? "Yes" : "\u2014" }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </template>
       </div>
     </section>

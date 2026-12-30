@@ -141,71 +141,73 @@ function collapseAll() {
     @collapse-all="collapseAll"
   />
 
-  <table class="workflow-table">
-    <thead>
-      <tr>
-        <th
-          scope="col"
-          :class="sortClass('workflow')"
-          @click="toggleSort('workflow')"
-        >
-          Workflow
-        </th>
-        <th
-          scope="col"
-          :class="sortClass('branch')"
-          @click="toggleSort('branch')"
-        >
-          Branch
-        </th>
-        <th
-          scope="col"
-          :class="sortClass('status')"
-          @click="toggleSort('status')"
-        >
-          Status
-        </th>
-        <th scope="col">Commit</th>
-        <th scope="col">Message</th>
-        <th
-          scope="col"
-          :class="sortClass('started')"
-          @click="toggleSort('started')"
-        >
-          Started
-        </th>
-        <th
-          scope="col"
-          :class="sortClass('duration')"
-          @click="toggleSort('duration')"
-        >
-          Duration
-        </th>
-        <th scope="col" class="actions-col"></th>
-      </tr>
-    </thead>
-    <tbody aria-live="polite">
-      <template v-if="processedGroups.length === 0 && groups.length === 0">
+  <div class="table-wrap">
+    <table class="workflow-table">
+      <thead>
         <tr>
-          <td colspan="8" class="loading">Loading workflow data...</td>
+          <th
+            scope="col"
+            :class="sortClass('workflow')"
+            @click="toggleSort('workflow')"
+          >
+            Workflow
+          </th>
+          <th
+            scope="col"
+            :class="sortClass('branch')"
+            @click="toggleSort('branch')"
+          >
+            Branch
+          </th>
+          <th
+            scope="col"
+            :class="sortClass('status')"
+            @click="toggleSort('status')"
+          >
+            Status
+          </th>
+          <th scope="col">Commit</th>
+          <th scope="col">Message</th>
+          <th
+            scope="col"
+            :class="sortClass('started')"
+            @click="toggleSort('started')"
+          >
+            Started
+          </th>
+          <th
+            scope="col"
+            :class="sortClass('duration')"
+            @click="toggleSort('duration')"
+          >
+            Duration
+          </th>
+          <th scope="col" class="actions-col"></th>
         </tr>
-      </template>
-      <template v-else-if="processedGroups.length === 0">
-        <tr>
-          <td colspan="8" class="no-runs">No matching workflows</td>
-        </tr>
-      </template>
-      <template v-else>
-        <RepoGroupComponent
-          v-for="group in processedGroups"
-          :key="group.repo"
-          :group="group"
-          :collapsed="!!collapsedRepos[group.repo]"
-          :refreshing="refreshingRepo === group.repo"
-          @toggle="toggleCollapse(group.repo)"
-          @refresh="emit('refreshRepo', $event)"
-        />
-      </template>
-    </tbody>
-  </table>
+      </thead>
+      <tbody aria-live="polite">
+        <template v-if="processedGroups.length === 0 && groups.length === 0">
+          <tr>
+            <td colspan="8" class="loading">Loading workflow data...</td>
+          </tr>
+        </template>
+        <template v-else-if="processedGroups.length === 0">
+          <tr>
+            <td colspan="8" class="no-runs">No matching workflows</td>
+          </tr>
+        </template>
+        <template v-else>
+          <RepoGroupComponent
+            v-for="group in processedGroups"
+            :key="group.repo"
+            :group="group"
+            :collapsed="!!collapsedRepos[group.repo]"
+            :refreshing="refreshingRepo === group.repo"
+            @toggle="toggleCollapse(group.repo)"
+            @refresh="emit('refreshRepo', $event)"
+          />
+        </template>
+      </tbody>
+    </table>
+  </div>
 </template>

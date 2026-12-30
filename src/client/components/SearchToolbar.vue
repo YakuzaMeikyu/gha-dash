@@ -14,16 +14,47 @@ const emit = defineEmits<{
 
 <template>
   <div class="toolbar">
-    <input
-      type="text"
-      placeholder="Search workflows..."
-      aria-label="Search workflows"
-      :value="searchQuery"
-      @input="
-        emit('update:searchQuery', ($event.target as HTMLInputElement).value)
-      "
-    />
-    <label class="filter-toggle">
+    <div class="search-field">
+      <svg
+        class="search-icon"
+        viewBox="0 0 16 16"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle
+          cx="6.5"
+          cy="6.5"
+          r="4.5"
+          stroke="currentColor"
+          stroke-width="1.6"
+        />
+        <path
+          d="m10 10 3.5 3.5"
+          stroke="currentColor"
+          stroke-width="1.6"
+          stroke-linecap="round"
+        />
+      </svg>
+      <input
+        type="text"
+        placeholder="Search workflows..."
+        aria-label="Search workflows"
+        :value="searchQuery"
+        @input="
+          emit('update:searchQuery', ($event.target as HTMLInputElement).value)
+        "
+      />
+      <button
+        v-if="searchQuery"
+        type="button"
+        class="search-clear"
+        aria-label="Clear search"
+        @click="emit('update:searchQuery', '')"
+      >
+        &times;
+      </button>
+    </div>
+    <label class="filter-toggle" :class="{ active: failuresOnly }">
       <input
         type="checkbox"
         :checked="failuresOnly"
