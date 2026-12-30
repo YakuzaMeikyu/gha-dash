@@ -7,16 +7,17 @@ panel shows the resulting CI activity.
 
 ## What the panel reads
 
-| Panel area      | GitHub API                                                                              | Data                                                  |
-| --------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| Actions         | `GET /repos/{owner}/{repo}/actions/runs`                                                | Active runs and the latest completed run per workflow |
-| Run detail      | `GET /repos/{owner}/{repo}/actions/runs/{run_id}` and `/jobs`                           | Jobs, steps, runner names, labels, durations          |
-| Job log         | `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs`                                  | Log archive, unzipped on the server, capped at 1 MiB  |
-| Runner pools    | `GET /repos/{owner}/{repo}/actions/runners`                                             | Self-hosted runners, status, busy flag, labels        |
-| Actions buttons | `POST .../runs/{run_id}/rerun`, `/rerun-failed-jobs`, `/cancel`, `/jobs/{job_id}/rerun` | Re-run and cancel controls                            |
+| Panel area      | GitHub API                                                                              | Data                                                             |
+| --------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Actions         | `GET /repos/{owner}/{repo}/actions/runs`                                                | Active runs and the latest completed run per workflow            |
+| Run detail      | `GET /repos/{owner}/{repo}/actions/runs/{run_id}` and `/jobs`                           | Jobs, steps, runner names, labels, durations                     |
+| Job log         | `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs`                                  | Log archive streamed and unzipped on the server, capped at 1 MiB |
+| Runner pools    | `GET /repos/{owner}/{repo}/actions/runners`                                             | Self-hosted runners, status, busy flag, labels                   |
+| Actions buttons | `POST .../runs/{run_id}/rerun`, `/rerun-failed-jobs`, `/cancel`, `/jobs/{job_id}/rerun` | Re-run and cancel controls                                       |
 
 Runs and job details are polled; job logs are downloaded only when you press
-**View log**. Runner listings are cached for 15 seconds.
+**View log**. Runner listings are cached for 45 seconds, share in-flight
+requests and are skipped when the GitHub rate-limit floor is reached.
 
 ## Pairing with an elastic runner pool
 
@@ -59,6 +60,7 @@ error; the rest of the panel keeps working.
 | `GHA_DASH_CONFIG_DIR`       | Directory for `config.json` and `cache.json`            |
 | `GHA_DASH_PORT`             | Server port unless `--port` is passed                   |
 | `GHA_DASH_REFRESH_INTERVAL` | Seconds between full refreshes, overriding config       |
+| `GITHUB_API_URL`            | REST base URL (default `https://api.github.com`)        |
 
 ## HTTP API used by the UI
 
@@ -68,8 +70,12 @@ error; the rest of the panel keeps working.
 - `POST /api/runs/:owner/:repo/:runId/cancel`
 - `POST /api/jobs/:owner/:repo/:jobId/rerun`
 - `GET /api/jobs/:owner/:repo/:jobId/log` — `{ log, truncated, bytes }`
-- `GET /api/runners` — runner pools per watched repo; `?refresh=1` bypasses the 15s cache
+- `GET /api/runners` — runner pools per watched repo; `?refresh=1` bypasses the 45s cache
 - `GET /api/events` — server-sent events emitted after background refreshes
+
+State-changing routes (`dispatch`, `rerun`, `cancel`) require
+`Content-Type: application/json`, reject cross-origin `Origin` headers and only
+act on repositories selected in the panel.
 
 ## Limitations
 

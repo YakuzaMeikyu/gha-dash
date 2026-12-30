@@ -21,6 +21,19 @@ export class Cache<T> {
     });
   }
 
+  replace(key: string, data: T): void {
+    const existing = this.store.get(key);
+    if (existing) {
+      existing.data = data;
+    } else {
+      this.store.set(key, {
+        data,
+        fetchedAt: Date.now(),
+        error: null,
+      });
+    }
+  }
+
   setError(key: string, error: string): void {
     const existing = this.store.get(key);
     if (existing) {

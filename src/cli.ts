@@ -46,7 +46,8 @@ Environment:
   GHA_DASH_REPOS                Comma-separated owner/repo list to watch
   GHA_DASH_CONFIG_DIR           Directory for config.json and cache.json
   GHA_DASH_PORT                 Server port (unless --port is passed)
-  GHA_DASH_REFRESH_INTERVAL     Seconds between full refreshes`);
+  GHA_DASH_REFRESH_INTERVAL     Seconds between full refreshes
+  GITHUB_API_URL                REST base URL (default https://api.github.com)`);
       process.exit(0);
     } else if (args[i] === "--version" || args[i] === "-v") {
       console.log(getVersion());

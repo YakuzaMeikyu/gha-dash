@@ -1,10 +1,13 @@
 import type { Octokit } from "@octokit/rest";
+import pLimit from "p-limit";
 import {
   groupRunnersIntoPools,
   type RepoRunners,
   type RunnerInfo,
   type RunnersResponse,
 } from "../types.js";
+
+const RUNNER_API_CONCURRENCY = 10;
 
 interface ApiRunner {
   id: number;
@@ -82,11 +85,14 @@ export async function fetchRunnersForRepos(
   octokit: Octokit,
   repos: string[],
 ): Promise<RunnersResponse> {
+  const limit = pLimit(RUNNER_API_CONCURRENCY);
   const results = await Promise.all(
-    repos.map((fullName) => {
-      const [owner, repo] = fullName.split("/");
-      return fetchRepoRunners(octokit, owner, repo);
-    }),
+    repos.map((fullName) =>
+      limit(() => {
+        const [owner, repo] = fullName.split("/");
+        return fetchRepoRunners(octokit, owner, repo);
+      }),
+    ),
   );
   results.sort((a, b) => a.repo.localeCompare(b.repo));
   return { repos: results, checkedAt: new Date().toISOString() };

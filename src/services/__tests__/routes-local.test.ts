@@ -144,7 +144,9 @@ describe("run detail and runner routes", () => {
 
   it("POST /api/runs/:owner/:repo/:runId/cancel cancels the run", async () => {
     mocks.cancelWorkflowRun.mockResolvedValue(undefined);
-    const res = await request(app).post("/api/runs/owner/repo/42/cancel");
+    const res = await request(app)
+      .post("/api/runs/owner/repo/42/cancel")
+      .send({});
     expect(res.status).toBe(200);
     expect(mocks.cancelWorkflowRun).toHaveBeenCalledWith(
       octokit,
@@ -168,7 +170,9 @@ describe("run detail and runner routes", () => {
 
   it("POST /api/jobs/:owner/:repo/:jobId/rerun re-runs a job", async () => {
     mocks.rerunJob.mockResolvedValue(undefined);
-    const res = await request(app).post("/api/jobs/owner/repo/7/rerun");
+    const res = await request(app)
+      .post("/api/jobs/owner/repo/7/rerun")
+      .send({});
     expect(res.status).toBe(200);
     expect(mocks.rerunJob).toHaveBeenCalledWith(octokit, "owner", "repo", 7);
   });
@@ -188,6 +192,50 @@ describe("run detail and runner routes", () => {
       "repo",
       7,
     );
+  });
+
+  it("rejects mutation requests that are not JSON", async () => {
+    const res = await request(app)
+      .post("/api/runs/owner/repo/42/cancel")
+      .set("Content-Type", "text/plain")
+      .send("failedOnly=false");
+    expect(res.status).toBe(415);
+    expect(mocks.cancelWorkflowRun).not.toHaveBeenCalled();
+  });
+
+  it("rejects cross-origin mutation requests", async () => {
+    const res = await request(app)
+      .post("/api/runs/owner/repo/42/rerun")
+      .set("Origin", "http://evil.example")
+      .send({ failedOnly: true });
+    expect(res.status).toBe(403);
+    expect(mocks.rerunWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("accepts same-origin mutation requests", async () => {
+    mocks.rerunWorkflow.mockResolvedValue(undefined);
+    const res = await request(app)
+      .post("/api/runs/owner/repo/42/rerun")
+      .set("Host", "127.0.0.1:3131")
+      .set("Origin", "http://127.0.0.1:3131")
+      .send({ failedOnly: false });
+    expect(res.status).toBe(200);
+    expect(mocks.rerunWorkflow).toHaveBeenCalledOnce();
+  });
+
+  it("refuses actions on repositories the panel does not watch", async () => {
+    const res = await request(app)
+      .post("/api/runs/owner/other/42/cancel")
+      .send({});
+    expect(res.status).toBe(404);
+    expect(res.body.error).toContain("not watched");
+    expect(mocks.cancelWorkflowRun).not.toHaveBeenCalled();
+  });
+
+  it("rejects invalid job ids", async () => {
+    const res = await request(app).get("/api/jobs/owner/repo/abc/log");
+    expect(res.status).toBe(400);
+    expect(mocks.fetchJobLog).not.toHaveBeenCalled();
   });
 
   it("GET /api/runners returns pools and forces refresh on demand", async () => {

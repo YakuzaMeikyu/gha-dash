@@ -14,12 +14,21 @@ const loading = ref(true);
 const refreshing = ref(false);
 const error = ref<string | null>(null);
 let timer: ReturnType<typeof setInterval> | null = null;
+let requestSeq = 0;
+let controller: AbortController | null = null;
 
 async function load(force = false) {
+  const seq = ++requestSeq;
   if (force) refreshing.value = true;
+  if (force && controller) controller.abort();
+  const currentController = new AbortController();
+  controller = currentController;
   try {
-    const res = await fetch(`/api/runners${force ? "?refresh=1" : ""}`);
+    const res = await fetch(`/api/runners${force ? "?refresh=1" : ""}`, {
+      signal: currentController.signal,
+    });
     const body = await res.json().catch(() => null);
+    if (seq !== requestSeq) return;
     if (!res.ok) {
       throw new Error(
         (body as { error?: string } | null)?.error ??
@@ -29,10 +38,13 @@ async function load(force = false) {
     data.value = body as RunnersResponse;
     error.value = null;
   } catch (err) {
+    if (seq !== requestSeq || (err as Error).name === "AbortError") return;
     error.value = (err as Error).message;
   } finally {
-    loading.value = false;
-    refreshing.value = false;
+    if (seq === requestSeq) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
@@ -54,9 +66,17 @@ const runningRuns = computed(() =>
   activeRuns.value.filter((run) => run.status === "in_progress"),
 );
 
+function hasLocalRun(run: WorkflowRun): boolean {
+  return typeof run.runId === "number" && run.runId > 0;
+}
+
 function runLink(run: WorkflowRun): string {
   const [owner, repo] = run.repo.split("/");
   return `/runs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${run.runId}`;
+}
+
+function runKey(run: WorkflowRun): string {
+  return `${run.repo}:${run.runId}:${run.createdAt}`;
 }
 
 function waitDuration(run: WorkflowRun): string {
@@ -82,11 +102,14 @@ function repoSummary(repo: {
 
 onMounted(() => {
   void load();
-  timer = setInterval(() => void load(), 20_000);
+  timer = setInterval(() => {
+    if (!refreshing.value) void load();
+  }, 30_000);
 });
 
 onUnmounted(() => {
   if (timer) clearInterval(timer);
+  controller?.abort();
 });
 </script>
 
@@ -139,11 +162,14 @@ onUnmounted(() => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="run in queuedRuns" :key="run.runId">
+          <tr v-for="run in queuedRuns" :key="runKey(run)">
             <td>
-              <router-link :to="runLink(run)">{{
+              <router-link v-if="hasLocalRun(run)" :to="runLink(run)">{{
                 run.workflowName
               }}</router-link>
+              <a v-else :href="run.htmlUrl" target="_blank" rel="noopener">{{
+                run.workflowName
+              }}</a>
             </td>
             <td>{{ run.repo }}</td>
             <td>
@@ -177,11 +203,14 @@ onUnmounted(() => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="run in runningRuns" :key="run.runId">
+          <tr v-for="run in runningRuns" :key="runKey(run)">
             <td>
-              <router-link :to="runLink(run)">{{
+              <router-link v-if="hasLocalRun(run)" :to="runLink(run)">{{
                 run.workflowName
               }}</router-link>
+              <a v-else :href="run.htmlUrl" target="_blank" rel="noopener">{{
+                run.workflowName
+              }}</a>
             </td>
             <td>{{ run.repo }}</td>
             <td>

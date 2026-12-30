@@ -18,6 +18,10 @@ const displayDuration = computed(() => {
   return now.value - new Date(props.run.startedAt).getTime();
 });
 
+function hasLocalRun(run: WorkflowRun): boolean {
+  return typeof run.runId === "number" && run.runId > 0;
+}
+
 function runDetailUrl(run: WorkflowRun): string {
   const [owner, repo] = run.repo.split("/");
   return `/runs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${run.runId}`;
@@ -27,7 +31,12 @@ function runDetailUrl(run: WorkflowRun): string {
 <template>
   <tr :data-repo="run.repo">
     <td>
-      <router-link :to="runDetailUrl(run)">{{ run.workflowName }}</router-link>
+      <router-link v-if="hasLocalRun(run)" :to="runDetailUrl(run)">{{
+        run.workflowName
+      }}</router-link>
+      <a v-else :href="run.htmlUrl" target="_blank" rel="noopener">{{
+        run.workflowName
+      }}</a>
     </td>
     <td>
       <code>{{ run.branch }}</code>
@@ -37,9 +46,20 @@ function runDetailUrl(run: WorkflowRun): string {
       <code>{{ run.commitSha }}</code>
     </td>
     <td class="message-col">
-      <router-link :to="runDetailUrl(run)" :title="run.commitMessage">{{
-        run.commitMessage
-      }}</router-link>
+      <router-link
+        v-if="hasLocalRun(run)"
+        :to="runDetailUrl(run)"
+        :title="run.commitMessage"
+        >{{ run.commitMessage }}</router-link
+      >
+      <a
+        v-else
+        :href="run.htmlUrl"
+        target="_blank"
+        rel="noopener"
+        :title="run.commitMessage"
+        >{{ run.commitMessage }}</a
+      >
     </td>
     <td :title="new Date(run.createdAt).toLocaleString()">
       {{ relativeTime(run.createdAt) }}

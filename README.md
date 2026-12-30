@@ -92,6 +92,7 @@ Environment variables (useful for local deployments and containers):
 | `GHA_DASH_CONFIG_DIR`       | Directory for `config.json` and `cache.json`                  |
 | `GHA_DASH_PORT`             | Server port unless `--port` is passed                         |
 | `GHA_DASH_REFRESH_INTERVAL` | Seconds between full refreshes, overriding config             |
+| `GITHUB_API_URL`            | REST base URL (default `https://api.github.com`, e.g. GHES)   |
 
 Example:
 

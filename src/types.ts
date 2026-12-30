@@ -253,6 +253,38 @@ export function displayStatus(run: WorkflowRun): string {
   return run.status;
 }
 
+/** Extract the numeric run id from a GitHub run HTML URL. */
+export function runIdFromHtmlUrl(htmlUrl: string | null | undefined): number {
+  const match = /\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(htmlUrl ?? "");
+  if (!match) return 0;
+  const value = Number(match[1]);
+  return Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+/**
+ * Fill fields added after a cache was written, so runs cached by an older
+ * version still link to their local detail page and keep stable keys.
+ */
+export function normalizeCachedRun(run: WorkflowRun): WorkflowRun {
+  const raw = run as Partial<WorkflowRun>;
+  const runId =
+    typeof raw.runId === "number" && raw.runId > 0
+      ? raw.runId
+      : runIdFromHtmlUrl(run.htmlUrl);
+  const runNumber = typeof raw.runNumber === "number" ? raw.runNumber : 0;
+  const event = typeof raw.event === "string" ? raw.event : "unknown";
+  const actor = raw.actor === undefined ? null : raw.actor;
+  if (
+    runId === raw.runId &&
+    runNumber === raw.runNumber &&
+    event === raw.event &&
+    actor === raw.actor
+  ) {
+    return run;
+  }
+  return { ...run, runId, runNumber, event, actor };
+}
+
 /** Format duration with smart unit selection */
 export function formatDuration(ms: number): string {
   const s = Math.floor(ms / 1000);

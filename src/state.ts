@@ -21,7 +21,13 @@ import {
   computeNextRefresh,
   updateDurationHistory,
 } from "./services/scheduler.js";
-import type { AppConfig, RunnersResponse, WorkflowRun } from "./types.js";
+import {
+  normalizeCachedRun,
+  type AppConfig,
+  type RepoRunners,
+  type RunnersResponse,
+  type WorkflowRun,
+} from "./types.js";
 
 export interface AppState {
   config: AppConfig;
@@ -89,6 +95,18 @@ export async function initAppState(): Promise<AppState> {
         if (!keep.has(repo)) cache.delete(repo);
       }
     }
+    // Fill fields introduced after an older cache was written (runId, event,
+    // actor, runNumber) so restored runs keep working until the next refresh.
+    let normalized = false;
+    for (const [repo, entry] of cache.entries()) {
+      const runs = entry.data;
+      const fixed = runs.map(normalizeCachedRun);
+      if (fixed.some((run, index) => run !== runs[index])) {
+        cache.replace(repo, fixed);
+        normalized = true;
+      }
+    }
+    if (normalized) await cache.saveToDisk();
     console.log(`Restored ${cache.size()} repos from disk cache`);
   }
 
@@ -109,11 +127,26 @@ export async function initAppState(): Promise<AppState> {
   return state;
 }
 
-const RUNNERS_CACHE_TTL_MS = 15_000;
+const RUNNERS_CACHE_TTL_MS = 45_000;
+const RUNNER_ERROR_TTL_MS = 5 * 60_000;
+const runnerErrors = new Map<string, { message: string; until: number }>();
+let runnersPromise: Promise<RunnersResponse> | null = null;
+
+function emptyRepoRunners(repo: string, error: string | null): RepoRunners {
+  return {
+    repo,
+    runners: [],
+    pools: [],
+    summary: { total: 0, idle: 0, busy: 0, offline: 0 },
+    error,
+  };
+}
 
 /**
  * List self-hosted runners for the configured repositories. Results are cached
- * briefly so dashboard polling does not multiply GitHub API calls.
+ * briefly, in-flight requests are shared, rate-limit floor is respected and
+ * repositories that refuse runner access are skipped for a few minutes instead
+ * of being retried on every poll.
  */
 export async function getRunners(force = false): Promise<RunnersResponse> {
   if (!state) {
@@ -127,8 +160,72 @@ export async function getRunners(force = false): Promise<RunnersResponse> {
   ) {
     return cached;
   }
-  const data = await fetchRunnersForRepos(state.octokit, state.config.repos);
-  state.runnersCache = data;
+  if (runnersPromise) return runnersPromise;
+  runnersPromise = loadRunners(force).finally(() => {
+    runnersPromise = null;
+  });
+  return runnersPromise;
+}
+
+async function loadRunners(force: boolean): Promise<RunnersResponse> {
+  const current = state;
+  if (!current) {
+    throw new Error("App not initialized. Call initAppState() first.");
+  }
+  const now = Date.now();
+  const cached = current.runnersCache;
+  const floor = current.config.rateLimitFloor;
+  if (current.rateLimit && current.rateLimit.remaining <= floor) {
+    if (cached) return cached;
+    return {
+      repos: current.config.repos.map((repo) =>
+        emptyRepoRunners(
+          repo,
+          "Rate limit floor reached; runner refresh skipped",
+        ),
+      ),
+      checkedAt: new Date(now).toISOString(),
+    };
+  }
+
+  const cachedByRepo = new Map<string, RepoRunners>();
+  for (const entry of cached?.repos ?? []) cachedByRepo.set(entry.repo, entry);
+
+  const toFetch = current.config.repos.filter(
+    (repo) => force || (runnerErrors.get(repo)?.until ?? 0) <= now,
+  );
+  if (toFetch.length > 0) {
+    const fetched = await fetchRunnersForRepos(current.octokit, toFetch);
+    for (const entry of fetched.repos) {
+      if (entry.error) {
+        if (/admin repository access/i.test(entry.error)) {
+          runnerErrors.set(entry.repo, {
+            message: entry.error,
+            until: now + RUNNER_ERROR_TTL_MS,
+          });
+        }
+      } else {
+        runnerErrors.delete(entry.repo);
+      }
+      cachedByRepo.set(entry.repo, entry);
+    }
+  }
+
+  const repos = current.config.repos.map((repo) => {
+    const existing = cachedByRepo.get(repo);
+    if (existing) return existing;
+    const latched = runnerErrors.get(repo);
+    return emptyRepoRunners(
+      repo,
+      latched && latched.until > now ? latched.message : null,
+    );
+  });
+  repos.sort((a, b) => a.repo.localeCompare(b.repo));
+  const data: RunnersResponse = {
+    repos,
+    checkedAt: new Date(now).toISOString(),
+  };
+  current.runnersCache = data;
   return data;
 }
 
@@ -275,8 +372,10 @@ async function doRefresh(): Promise<void> {
     if (status === 401) {
       try {
         const newToken = extractToken();
+        state.token = newToken;
         state.octokit = createOctokit(newToken);
         state.runsOctokit = createRunsOctokit(newToken);
+        state.runnersCache = null;
         installEtagHook(state.octokit, state.etagCache);
         console.log("Re-extracted GitHub token after 401");
       } catch {

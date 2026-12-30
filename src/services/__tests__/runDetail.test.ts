@@ -203,12 +203,17 @@ describe("extractLogText", () => {
     expect(result.bytes).toBe(14);
   });
 
-  it("joins multiple text entries in sorted order", () => {
+  it("joins multiple text entries in archive order", () => {
     const zip = zipSync({
-      "2_second.txt": strToU8("second"),
       "1_first.txt": strToU8("first"),
+      "2_second.txt": strToU8("second"),
     });
-    expect(extractLogText(zip).log).toBe("first\nsecond");
+    expect(extractLogText(zip).log).toBe("firstsecond");
+  });
+
+  it("uses a non-text entry when there is no text log", () => {
+    const zip = zipSync({ output: strToU8("raw output") });
+    expect(extractLogText(zip).log).toBe("raw output");
   });
 
   it("truncates long logs and reports the original byte count", () => {
@@ -219,10 +224,24 @@ describe("extractLogText", () => {
     expect(result.bytes).toBe(11);
   });
 
-  it("throws when the archive has no entries", () => {
-    expect(() => extractLogText(zipSync({}))).toThrow(
-      "did not contain a text log",
+  it("truncates entries larger than 8 MiB instead of dropping them", () => {
+    const big = new Uint8Array(9 * 1024 * 1024);
+    big.fill(65);
+    const zip = zipSync({ "big.txt": big });
+    const result = extractLogText(zip);
+    expect(result.truncated).toBe(true);
+    expect(result.bytes).toBe(big.byteLength);
+    expect(result.log.length).toBe(1024 * 1024);
+  });
+
+  it("reports malformed archives as a controlled error", () => {
+    expect(() => extractLogText(new Uint8Array([1, 2, 3, 4]))).toThrow(
+      "invalid or empty",
     );
+  });
+
+  it("throws when the archive has no entries", () => {
+    expect(() => extractLogText(zipSync({}))).toThrow("invalid or empty");
   });
 });
 
@@ -310,6 +329,59 @@ describe("fetchJobLog", () => {
     await expect(
       fetchJobLog("secret-token", "owner", "repo", 99, { fetchImpl }),
     ).rejects.toMatchObject({ message: "Job log not found", status: 404 });
+  });
+
+  it("reports expired logs", async () => {
+    const fetchImpl = (async () =>
+      new Response(null, { status: 410 })) as unknown as typeof fetch;
+
+    await expect(
+      fetchJobLog("secret-token", "owner", "repo", 99, { fetchImpl }),
+    ).rejects.toMatchObject({ message: "Job log has expired", status: 410 });
+  });
+
+  it("drops the token when a redirect downgrades to http", async () => {
+    const seen: Array<string | null> = [];
+    const zip = zipSync({ "job.txt": strToU8("ok") });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      seen.push(new Headers(init?.headers).get("authorization"));
+      if (url.startsWith("https://api.github.com/")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "http://api.github.com/logs/plain" },
+        });
+      }
+      return new Response(new Blob([new Uint8Array(zip)]), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    await fetchJobLog("secret-token", "owner", "repo", 99, { fetchImpl });
+
+    expect(seen).toEqual(["Bearer secret-token", null]);
+  });
+
+  it("refuses non-HTTP redirect targets", async () => {
+    const fetchImpl = (async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: "file:///etc/passwd" },
+      })) as unknown as typeof fetch;
+
+    await expect(
+      fetchJobLog("secret-token", "owner", "repo", 99, { fetchImpl }),
+    ).rejects.toThrow("non-HTTP");
+  });
+
+  it("rejects archives declared larger than the download limit", async () => {
+    const fetchImpl = (async () =>
+      new Response(new Uint8Array(0), {
+        status: 200,
+        headers: { "content-length": String(200 * 1024 * 1024) },
+      })) as unknown as typeof fetch;
+
+    await expect(
+      fetchJobLog("secret-token", "owner", "repo", 99, { fetchImpl }),
+    ).rejects.toMatchObject({ status: 413 });
   });
 });
 

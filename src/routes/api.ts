@@ -1,4 +1,9 @@
-import { Router, type Response } from "express";
+import {
+  Router,
+  type NextFunction,
+  type Request,
+  type Response,
+} from "express";
 import { dispatchWorkflow, getDispatchInfo } from "../services/dispatch.js";
 import {
   cancelWorkflowRun,
@@ -178,67 +183,74 @@ export function apiRoutes(): Router {
   });
 
   // POST /api/dispatch/:owner/:repo/:id — trigger dispatch
-  router.post("/dispatch/:owner/:repo/:id", async (req, res) => {
-    try {
-      const { owner, repo, id } = req.params;
-      const workflowId = parseInt(id, 10);
-      const state = getAppState();
+  router.post(
+    "/dispatch/:owner/:repo/:id",
+    requireJson,
+    requireSameOrigin,
+    async (req: Request, res: Response) => {
+      try {
+        const owner = String(req.params.owner);
+        const repo = String(req.params.repo);
+        if (!ensureWatchedRepo(res, owner, repo)) return;
+        const workflowId = parseInt(String(req.params.id), 10);
+        const state = getAppState();
 
-      const ref = req.body.ref ?? "main";
-      const inputs: Record<string, string> = {};
+        const ref = req.body.ref ?? "main";
+        const inputs: Record<string, string> = {};
 
-      for (const [key, value] of Object.entries(req.body)) {
-        if (key !== "ref" && typeof value === "string") {
-          inputs[key] = value;
+        for (const [key, value] of Object.entries(req.body)) {
+          if (key !== "ref" && typeof value === "string") {
+            inputs[key] = value;
+          }
         }
-      }
 
-      // Handle unchecked boolean inputs (absent from body = "false")
-      const run = findRun(owner, repo, workflowId);
-      if (run) {
-        const info = await getDispatchInfo(
+        // Handle unchecked boolean inputs (absent from body = "false")
+        const run = findRun(owner, repo, workflowId);
+        if (run) {
+          const info = await getDispatchInfo(
+            state.octokit,
+            owner,
+            repo,
+            workflowId,
+            run.workflowPath,
+          );
+          if (info) {
+            for (const input of info.inputs) {
+              if (input.type === "boolean" && !(input.name in inputs)) {
+                inputs[input.name] = "false";
+              }
+            }
+          }
+        }
+
+        await dispatchWorkflow(
           state.octokit,
           owner,
           repo,
           workflowId,
-          run.workflowPath,
+          ref,
+          inputs,
         );
-        if (info) {
-          for (const input of info.inputs) {
-            if (input.type === "boolean" && !(input.name in inputs)) {
-              inputs[input.name] = "false";
-            }
-          }
+
+        res.json({
+          success: true,
+          message: "Workflow dispatched successfully",
+          runUrl: `https://github.com/${owner}/${repo}/actions`,
+        });
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        let message = (err as Error).message;
+
+        if (status === 403) {
+          message = "You don't have permission to dispatch this workflow";
+        } else if (status === 422) {
+          message = `Validation error: ${message}`;
         }
+
+        res.status(status ?? 500).json({ success: false, message });
       }
-
-      await dispatchWorkflow(
-        state.octokit,
-        owner,
-        repo,
-        workflowId,
-        ref,
-        inputs,
-      );
-
-      res.json({
-        success: true,
-        message: "Workflow dispatched successfully",
-        runUrl: `https://github.com/${owner}/${repo}/actions`,
-      });
-    } catch (err) {
-      const status = (err as { status?: number }).status;
-      let message = (err as Error).message;
-
-      if (status === 403) {
-        message = "You don't have permission to dispatch this workflow";
-      } else if (status === 422) {
-        message = `Validation error: ${message}`;
-      }
-
-      res.status(status ?? 500).json({ success: false, message });
-    }
-  });
+    },
+  );
 
   // GET /api/runs/:owner/:repo/:runId — run details with jobs and steps
   router.get("/runs/:owner/:repo/:runId", async (req, res) => {
@@ -262,65 +274,85 @@ export function apiRoutes(): Router {
   });
 
   // POST /api/runs/:owner/:repo/:runId/rerun — re-run all or failed jobs
-  router.post("/runs/:owner/:repo/:runId/rerun", async (req, res) => {
-    const runId = parseId(req.params.runId);
-    if (!runId) {
-      res.status(400).json({ error: "Invalid run id" });
-      return;
-    }
-    const owner = req.params.owner;
-    const repo = req.params.repo;
-    const failedOnly = req.body?.failedOnly === true;
-    try {
-      const state = getAppState();
-      await rerunWorkflow(state.octokit, owner, repo, runId, failedOnly);
-      void refreshRepo(`${owner}/${repo}`).catch(() => {});
-      res.json({
-        ok: true,
-        message: failedOnly ? "Re-running failed jobs" : "Re-running all jobs",
-      });
-    } catch (err) {
-      sendGitHubError(res, err);
-    }
-  });
+  router.post(
+    "/runs/:owner/:repo/:runId/rerun",
+    requireJson,
+    requireSameOrigin,
+    async (req: Request, res: Response) => {
+      const runId = parseId(String(req.params.runId));
+      if (!runId) {
+        res.status(400).json({ error: "Invalid run id" });
+        return;
+      }
+      const owner = String(req.params.owner);
+      const repo = String(req.params.repo);
+      if (!ensureWatchedRepo(res, owner, repo)) return;
+      const failedOnly = req.body?.failedOnly === true;
+      try {
+        const state = getAppState();
+        await rerunWorkflow(state.octokit, owner, repo, runId, failedOnly);
+        void refreshRepo(`${owner}/${repo}`).catch(() => {});
+        res.json({
+          ok: true,
+          message: failedOnly
+            ? "Re-running failed jobs"
+            : "Re-running all jobs",
+        });
+      } catch (err) {
+        sendGitHubError(res, err);
+      }
+    },
+  );
 
   // POST /api/runs/:owner/:repo/:runId/cancel — cancel an active run
-  router.post("/runs/:owner/:repo/:runId/cancel", async (req, res) => {
-    const runId = parseId(req.params.runId);
-    if (!runId) {
-      res.status(400).json({ error: "Invalid run id" });
-      return;
-    }
-    const owner = req.params.owner;
-    const repo = req.params.repo;
-    try {
-      const state = getAppState();
-      await cancelWorkflowRun(state.octokit, owner, repo, runId);
-      void refreshRepo(`${owner}/${repo}`).catch(() => {});
-      res.json({ ok: true, message: "Cancelling run" });
-    } catch (err) {
-      sendGitHubError(res, err);
-    }
-  });
+  router.post(
+    "/runs/:owner/:repo/:runId/cancel",
+    requireJson,
+    requireSameOrigin,
+    async (req: Request, res: Response) => {
+      const runId = parseId(String(req.params.runId));
+      if (!runId) {
+        res.status(400).json({ error: "Invalid run id" });
+        return;
+      }
+      const owner = String(req.params.owner);
+      const repo = String(req.params.repo);
+      if (!ensureWatchedRepo(res, owner, repo)) return;
+      try {
+        const state = getAppState();
+        await cancelWorkflowRun(state.octokit, owner, repo, runId);
+        void refreshRepo(`${owner}/${repo}`).catch(() => {});
+        res.json({ ok: true, message: "Cancelling run" });
+      } catch (err) {
+        sendGitHubError(res, err);
+      }
+    },
+  );
 
   // POST /api/jobs/:owner/:repo/:jobId/rerun — re-run a single job
-  router.post("/jobs/:owner/:repo/:jobId/rerun", async (req, res) => {
-    const jobId = parseId(req.params.jobId);
-    if (!jobId) {
-      res.status(400).json({ error: "Invalid job id" });
-      return;
-    }
-    const owner = req.params.owner;
-    const repo = req.params.repo;
-    try {
-      const state = getAppState();
-      await rerunJob(state.octokit, owner, repo, jobId);
-      void refreshRepo(`${owner}/${repo}`).catch(() => {});
-      res.json({ ok: true, message: "Re-running job" });
-    } catch (err) {
-      sendGitHubError(res, err);
-    }
-  });
+  router.post(
+    "/jobs/:owner/:repo/:jobId/rerun",
+    requireJson,
+    requireSameOrigin,
+    async (req: Request, res: Response) => {
+      const jobId = parseId(String(req.params.jobId));
+      if (!jobId) {
+        res.status(400).json({ error: "Invalid job id" });
+        return;
+      }
+      const owner = String(req.params.owner);
+      const repo = String(req.params.repo);
+      if (!ensureWatchedRepo(res, owner, repo)) return;
+      try {
+        const state = getAppState();
+        await rerunJob(state.octokit, owner, repo, jobId);
+        void refreshRepo(`${owner}/${repo}`).catch(() => {});
+        res.json({ ok: true, message: "Re-running job" });
+      } catch (err) {
+        sendGitHubError(res, err);
+      }
+    },
+  );
 
   // GET /api/jobs/:owner/:repo/:jobId/log — download and decode a job log
   router.get("/jobs/:owner/:repo/:jobId/log", async (req, res) => {
@@ -360,6 +392,57 @@ function parseId(raw: string): number | null {
   if (!/^\d+$/.test(raw)) return null;
   const value = Number(raw);
   return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+/**
+ * Mutation endpoints only accept JSON. A cross-site HTML form cannot send
+ * application/json, so requiring it stops form-based CSRF against the local
+ * panel.
+ */
+function requireJson(req: Request, res: Response, next: NextFunction): void {
+  if (!req.is("application/json")) {
+    res
+      .status(415)
+      .json({ error: "Content-Type application/json is required" });
+    return;
+  }
+  next();
+}
+
+/** Reject cross-origin browser requests; the panel is served same-origin. */
+function requireSameOrigin(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  const origin = req.headers.origin;
+  if (origin) {
+    let parsed: URL;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      res.status(403).json({ error: "Invalid Origin header" });
+      return;
+    }
+    if (parsed.host !== req.headers.host) {
+      res.status(403).json({ error: "Cross-origin requests are not allowed" });
+      return;
+    }
+  }
+  next();
+}
+
+function ensureWatchedRepo(
+  res: Response,
+  owner: string,
+  repo: string,
+): boolean {
+  const repos = getAppState().config.repos;
+  if (repos.length > 0 && !repos.includes(`${owner}/${repo}`)) {
+    res.status(404).json({ error: "Repository is not watched by this panel" });
+    return false;
+  }
+  return true;
 }
 
 function sendGitHubError(res: Response, err: unknown): void {

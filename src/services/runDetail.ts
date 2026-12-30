@@ -1,5 +1,5 @@
 import type { Octokit } from "@octokit/rest";
-import { unzipSync } from "fflate";
+import { Unzip, UnzipInflate, type UnzipFile } from "fflate";
 import type {
   JobLog,
   RunConclusion,
@@ -11,7 +11,7 @@ import type {
 import { toWorkflowRun, type ApiWorkflowRun } from "./github.js";
 
 export const MAX_LOG_BYTES = 1024 * 1024;
-const MAX_ZIP_ENTRY_BYTES = 8 * 1024 * 1024;
+const MAX_COMPRESSED_LOG_BYTES = 64 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 const LOG_TEXT_EXTENSIONS = /\.(txt|log)$/i;
 
@@ -117,34 +117,126 @@ export async function fetchRunDetail(
 }
 
 /**
- * Concatenate text entries of a GitHub job-log ZIP and cap the returned
- * content so a huge log cannot exhaust memory or the browser.
+ * Decode a GitHub job-log ZIP while streaming its entries, keeping at most
+ * `maxBytes` of the log in memory. Text entries win over any other entry (the
+ * first non-directory entry is used as a fallback), and logs larger than the
+ * cap are reported as truncated rather than dropped.
  */
 export function extractLogText(
   zip: Uint8Array,
   maxBytes: number = MAX_LOG_BYTES,
 ): JobLog {
-  const entries = unzipSync(zip, {
-    filter: (file) =>
-      !file.name.endsWith("/") &&
-      (file.originalSize ?? 0) <= MAX_ZIP_ENTRY_BYTES,
-  });
-  const names = Object.keys(entries).sort();
-  const textEntries = names.filter((name) => LOG_TEXT_EXTENSIONS.test(name));
-  const selected = textEntries.length > 0 ? textEntries : names;
-  if (selected.length === 0) {
-    throw new Error("The job log archive did not contain a text log");
+  const chunks: Uint8Array[] = [];
+  let collected = 0;
+  let totalBytes = 0;
+  let truncated = false;
+  let hasText = false;
+  let fallbackActive = false;
+  let opened = 0;
+  let failure: Error | null = null;
+
+  const reset = () => {
+    chunks.length = 0;
+    collected = 0;
+    totalBytes = 0;
+    truncated = false;
+  };
+
+  const unzip = new Unzip();
+  unzip.register(UnzipInflate);
+  unzip.onfile = (file: UnzipFile) => {
+    if (failure || file.name.endsWith("/")) return;
+    const isText = LOG_TEXT_EXTENSIONS.test(file.name);
+    if (hasText && !isText) return;
+    if (!isText && fallbackActive) return;
+    opened++;
+    if (isText) {
+      if (fallbackActive) reset();
+      hasText = true;
+      fallbackActive = false;
+    } else {
+      fallbackActive = true;
+    }
+    file.ondata = (err, chunk) => {
+      if (err) {
+        failure = failure ?? err;
+        return;
+      }
+      if (chunk.length === 0) return;
+      totalBytes += chunk.length;
+      if (collected < maxBytes) {
+        const take = Math.min(chunk.length, maxBytes - collected);
+        chunks.push(chunk.slice(0, take));
+        collected += take;
+        if (take < chunk.length) truncated = true;
+      } else {
+        truncated = true;
+      }
+    };
+    file.start();
+  };
+
+  try {
+    unzip.push(zip, true);
+  } catch (err) {
+    failure = failure ?? (err as Error);
+  }
+  if (failure) {
+    throw new Error(`Could not read the job log archive: ${failure.message}`);
+  }
+  if (opened === 0) {
+    throw new Error("The job log archive is invalid or empty");
   }
 
+  const all = new Uint8Array(collected);
+  let offset = 0;
+  for (const chunk of chunks) {
+    all.set(chunk, offset);
+    offset += chunk.length;
+  }
   const decoder = new TextDecoder("utf-8");
-  const parts = selected.map((name) => decoder.decode(entries[name]));
-  const full = parts.join("\n");
-  const bytes = Buffer.byteLength(full, "utf-8");
-  if (bytes <= maxBytes) return { log: full, truncated: false, bytes };
-  const capped = Buffer.from(full, "utf-8")
-    .subarray(0, maxBytes)
-    .toString("utf-8");
-  return { log: capped, truncated: true, bytes };
+  const log = truncated
+    ? decoder.decode(all, { stream: true })
+    : decoder.decode(all);
+  return { log, truncated, bytes: totalBytes };
+}
+
+async function readBoundedBytes(
+  res: Response,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const tooLarge = () =>
+    Object.assign(
+      new Error("The job log archive is larger than the 64 MiB download limit"),
+      { status: 413 },
+    );
+  const declared = Number(res.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > maxBytes) throw tooLarge();
+  if (!res.body) {
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.byteLength > maxBytes) throw tooLarge();
+    return bytes;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 /**
@@ -171,7 +263,7 @@ export async function fetchJobLog(
     /\/+$/,
     "",
   );
-  const apiHost = new URL(apiBase).host;
+  const apiOrigin = new URL(apiBase).origin;
   let url = `${apiBase}/repos/${encode(owner)}/${encode(repo)}/actions/jobs/${jobId}/logs`;
   let headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
@@ -187,9 +279,12 @@ export async function fetchJobLog(
       if (!location) {
         throw new Error("GitHub returned a redirect without a location");
       }
-      url = new URL(location, url).toString();
-      const target = new URL(url);
-      if (target.host !== apiHost) headers = {};
+      const target = new URL(location, url);
+      if (target.protocol !== "http:" && target.protocol !== "https:") {
+        throw new Error("Refusing to follow a non-HTTP job log redirect");
+      }
+      if (target.origin !== apiOrigin) headers = {};
+      url = target.toString();
       continue;
     }
     if (!res.ok) {
@@ -200,7 +295,7 @@ export async function fetchJobLog(
         `Failed to download job log (HTTP ${res.status})`;
       throw Object.assign(new Error(message), { status: res.status });
     }
-    const zip = new Uint8Array(await res.arrayBuffer());
+    const zip = await readBoundedBytes(res, MAX_COMPRESSED_LOG_BYTES);
     return extractLogText(zip, options.maxBytes);
   }
 

@@ -28,6 +28,8 @@ const actionBusy = ref<string | null>(null);
 const actionMessage = ref<string | null>(null);
 const actionError = ref<string | null>(null);
 let timer: ReturnType<typeof setInterval> | null = null;
+let pollUntil = 0;
+let reloadHandle: ReturnType<typeof setTimeout> | null = null;
 
 const run = computed(() => detail.value?.run ?? null);
 const isActive = computed(
@@ -85,6 +87,14 @@ async function load() {
   }
 }
 
+function scheduleReload() {
+  if (reloadHandle) clearTimeout(reloadHandle);
+  reloadHandle = setTimeout(() => {
+    reloadHandle = null;
+    if (Date.now() < pollUntil) void load();
+  }, 2000);
+}
+
 async function postAction(key: string, url: string, body?: unknown) {
   actionBusy.value = key;
   actionMessage.value = null;
@@ -92,8 +102,8 @@ async function postAction(key: string, url: string, body?: unknown) {
   try {
     const res = await fetch(url, {
       method: "POST",
-      headers: body ? { "Content-Type": "application/json" } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
     });
     const payload = (await res.json().catch(() => null)) as {
       message?: string;
@@ -103,6 +113,10 @@ async function postAction(key: string, url: string, body?: unknown) {
       throw new Error(payload?.error ?? `Request failed (${res.status})`);
     }
     actionMessage.value = payload?.message ?? "Done";
+    // GitHub can keep reporting the previous completed state for a moment
+    // after a re-run, so keep polling while the action settles.
+    pollUntil = Date.now() + 60_000;
+    scheduleReload();
     await load();
   } catch (err) {
     actionError.value = (err as Error).message;
@@ -137,12 +151,13 @@ function rerunJobById(jobId: number) {
 onMounted(() => {
   void load();
   timer = setInterval(() => {
-    if (isActive.value) void load();
+    if (isActive.value || Date.now() < pollUntil) void load();
   }, 8000);
 });
 
 onUnmounted(() => {
   if (timer) clearInterval(timer);
+  if (reloadHandle) clearTimeout(reloadHandle);
 });
 
 watch([owner, repo, runId], () => {
@@ -151,6 +166,7 @@ watch([owner, repo, runId], () => {
   error.value = null;
   actionMessage.value = null;
   actionError.value = null;
+  pollUntil = 0;
   void load();
 });
 </script>
