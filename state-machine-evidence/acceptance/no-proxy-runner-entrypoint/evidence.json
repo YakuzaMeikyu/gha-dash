@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "generator": {
+    "name": "state-machine-evidence",
+    "version": "0.3.0",
+    "png_scale": 2
+  },
+  "acceptance": {
+    "kind": "feature",
+    "id": "no-proxy-runner-entrypoint",
+    "title": "无代理 runner 入口：DoH 解析与 hosts 看门狗 + 可选 Git over SSH 443",
+    "ref": "#11"
+  },
+  "source": {
+    "file": "acceptance.yaml",
+    "bytes": 23797,
+    "sha256": "060bde8b0a181a3132d836b8a1d85f2b511bac50e7b607fe870e4dc6f8dffdef"
+  },
+  "machines": [
+    {
+      "id": "hosts-refresh",
+      "title": "hosts 解析与原地写回：DoH → 候选探测 → 固定 IP 复用 → cat 临时文件覆盖 hosts",
+      "initial": "hosts-start",
+      "direction": "TB",
+      "terminal_states": ["refresh-done", "refresh-failed"],
+      "state_count": 13,
+      "transition_count": 23,
+      "svg": {
+        "file": "hosts-refresh.svg",
+        "bytes": 37630,
+        "sha256": "49160b4d1c5b628264a7c861dc6e8947adf6521b9d50eb022c40e0451cd852d5",
+        "width": 2432,
+        "height": 2817
+      },
+      "png": {
+        "file": "hosts-refresh.png",
+        "bytes": 1245647,
+        "sha256": "43f79febc4d5976e2b73f0081a80d4cdf7b9756ebeefcfe0189e067e7106d1e3",
+        "width": 4864,
+        "height": 5634
+      },
+      "audience": "人类审阅者",
+      "summary": "DOH_ENABLED=true 时 refresh_hosts 逐主机处理：可达的既有固定 IP 直接复用，否则用 DoH 应答与 fallback 候选逐个探测 TCP 端口；全部失败时保留非空原固定 IP，否则告警并省略该主机；最后只替换带 marker 的行并用 cat tmp > hosts 原地写回。"
+    },
+    {
+      "id": "ssh-over-443",
+      "title": "SSH over 443：写 ssh drop-in → gitconfig insteadOf / safe.directory → ssh-keyscan 一次 → chown",
+      "initial": "ssh-start",
+      "direction": "TB",
+      "terminal_states": ["ssh-done", "ssh-failed"],
+      "state_count": 11,
+      "transition_count": 16,
+      "svg": {
+        "file": "ssh-over-443.svg",
+        "bytes": 29679,
+        "sha256": "b0340a35291fbb7314ac0b5f0f5d1f330e8d9416fa40e0176dd645cff96b42d9",
+        "width": 1577,
+        "height": 2870
+      },
+      "png": {
+        "file": "ssh-over-443.png",
+        "bytes": 975495,
+        "sha256": "f8b356d90a699eeed7b32b143ff59eab5317fd018f671daadbe9d53f2539308f",
+        "width": 3154,
+        "height": 5740
+      },
+      "audience": "人类审阅者",
+      "summary": "GHA_DASH_GIT_SSH_OVER_443=true 时 setup_git_ssh 解析 runner home 与各路径，覆盖写 ssh_config 的 gha-dash-github.conf，向 gitconfig 写 insteadOf 与 safe.directory（git 缺失时改为追加 INI 段），在缺少 [ssh.github.com]:443 时执行一次 ssh-keyscan，最后按需 chown；失败会被主流程记录但不中止包装命令。"
+    },
+    {
+      "id": "entrypoint-flow",
+      "title": "入口主流程：--once → DoH 刷新 → SSH 配置 → 看门狗 → exec 包装命令",
+      "initial": "parse-args",
+      "direction": "TB",
+      "terminal_states": ["once-exit", "exec-command", "no-command"],
+      "state_count": 13,
+      "transition_count": 19,
+      "svg": {
+        "file": "entrypoint-flow.svg",
+        "bytes": 32130,
+        "sha256": "e5d6b91785917e1ea37d0cb0f2cb662f0cc58048dae12d10c2bea21db6dd69ca",
+        "width": 1266,
+        "height": 3483
+      },
+      "png": {
+        "file": "entrypoint-flow.png",
+        "bytes": 999105,
+        "sha256": "8b6a3ba1395d4d8e082fe45c8ab5194a82c0f07126316187397dfe937378b3c6",
+        "width": 2532,
+        "height": 6966
+      },
+      "audience": "人类审阅者",
+      "summary": "脚本按 DoH 开关刷新 hosts，再按开关写 SSH over 443 配置；任一失败只打印日志。--once 在配置后直接 exit 0；否则满足 DOH_ENABLED、DOH_WATCHDOG、正整数 DOH_INTERVAL 时后台启动看门狗循环，最后有参数则 exec 包装命令，无参数则自然结束。"
+    }
+  ]
+}

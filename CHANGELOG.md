@@ -14,6 +14,7 @@
 
 ### Maintenance
 
+- **Proxy-less runner deployment** — `docs/AUTOSCALING.md` documents a no-proxy recipe (AliDNS DoH resolution with TCP/443 probes and a 45-second hosts watchdog, Git over SSH on port 443, npm/setup-node/Cargo/Docker caches, panel `api.github.com` pinning and the measured limits); `scripts/runner-no-proxy-entrypoint.sh` and `scripts/runner-no-proxy.Dockerfile.example` provide the runner entrypoint and derived image, with unit tests for hosts rewriting, fallback addresses and SSH config setup.
 - **project-framework-kit integration** — `@yakuzaryo/project-framework-kit` is installed via npm; `npm run lint` runs `pfk lint` (no-comment lint) plus ESLint, and `npm run verify` / `npm run state-machine` provide verification manifests and evidence rendering with `.agents/skills/` and `verify.config.json`.
 - **Node.js 26 baseline** — supported runtime (`engines.node`), CI matrix, release/publish toolchain (Node 26.15.1 / npm 11.21.3), server build target and docs now use Node 26, with `.nvmrc` pinning the major version.
 - **CI matrix without macOS** — `build.yml` tests Node 26 on Ubuntu and Windows only, so PR checks no longer depend on macOS runners.

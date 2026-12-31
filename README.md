@@ -201,6 +201,15 @@ host Docker daemon, whose proxy is separate from `runnerEnv`; see
 for daemon proxy setup, base image pre-pull and the Docker Desktop
 `extra_hosts` caveat.
 
+When the runner host has no usable proxy, the deployment can resolve GitHub
+through DoH, pin reachable addresses with a hosts watchdog, route Git over SSH
+on port 443 and mirror dependency registries inside the runner; see
+[Proxy-less environments](docs/AUTOSCALING.md#proxy-less-environments) and the
+example [`scripts/runner-no-proxy-entrypoint.sh`](scripts/runner-no-proxy-entrypoint.sh)
+with [`scripts/runner-no-proxy.Dockerfile.example`](scripts/runner-no-proxy.Dockerfile.example).
+The same section covers pinning `api.github.com` for the panel, seeding
+`setup-node`/Cargo/Docker caches and the measured limits.
+
 ### Without Compose
 
 ```bash

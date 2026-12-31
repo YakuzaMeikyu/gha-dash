@@ -1,0 +1,5 @@
+FROM myoung34/github-runner:latest
+COPY scripts/runner-no-proxy-entrypoint.sh /usr/local/bin/runner-no-proxy-entrypoint.sh
+RUN chmod +x /usr/local/bin/runner-no-proxy-entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/runner-no-proxy-entrypoint.sh", "/entrypoint.sh"]
+CMD ["./bin/Runner.Listener", "run", "--startuptype", "service"]
