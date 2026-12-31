@@ -1,0 +1,490 @@
+schema_version: 1
+acceptance:
+  kind: feature
+  id: no-proxy-runner-entrypoint
+  title: "无代理 runner 入口：DoH 解析与 hosts 看门狗 + 可选 Git over SSH 443"
+  ref: '#11'
+machines:
+  - id: hosts-refresh
+    title: "hosts 解析与原地写回：DoH → 候选探测 → 固定 IP 复用 → cat 临时文件覆盖 hosts"
+    audience: "人类审阅者"
+    summary: "DOH_ENABLED=true 时 refresh_hosts 逐主机处理：可达的既有固定 IP 直接复用，否则用 DoH 应答与 fallback 候选逐个探测 TCP 端口；全部失败时保留非空原固定 IP，否则告警并省略该主机；最后只替换带 marker 的行并用 cat tmp > hosts 原地写回。"
+    direction: TB
+    initial: hosts-start
+    states:
+      - id: hosts-start
+        label: 开始刷新 hosts
+        note: "refresh_hosts：selected=()；host_list 把 GHA_DASH_DOH_HOSTS 中的逗号或空格拆成多行并去掉空项，按顺序逐个主机处理"
+        tone: neutral
+      - id: pin-lookup
+        label: 查找固定 IP
+        note: "pinned_ip(host)：只扫描 DOH_HOSTS_FILE 中含 DOH_MARKER 的行，取第一个 name 等于 host 的 IPv4；文件不存在或无匹配返回空"
+        tone: info
+      - id: pin-reachable
+        label: 固定 IP 可达并复用
+        note: "current 非空且探测 TCP/<DOH_PROBE_PORT> 成功：selected[host]=current，不发起 DoH，也不再探测其他候选"
+        tone: success
+      - id: resolve-doh
+        label: DoH 解析并拼接候选
+        note: "resolve_ipv4：curl -fsS --max-time DOH_PROBE_TIMEOUT 访问 DOH_URL?name=<host>&type=A，从应答抽取 IPv4；随后追加 GHA_DASH_DOH_FALLBACK_IPS 的通用 IP 或 host=ip1|ip2 条目"
+        tone: info
+      - id: doh-failed
+        label: DoH 失败或无应答
+        note: "curl 失败（resolve_ipv4 以 || return 0 吞掉）或应答抽不到 IPv4：DoH 候选为空，刷新不中断；候选只可能来自 fallback 列表"
+        tone: warning
+      - id: probe-candidates
+        label: 逐个探测候选
+        note: "按 DoH 应答在前、fallback 在后的顺序探测 TCP/<DOH_PROBE_PORT>；跳过空项与等于 current 的候选；首个可达候选写入 selected[host] 并停止"
+        tone: info
+      - id: no-candidate
+        label: 所有候选不可达
+        note: "没有候选或全部探测失败：ip 回退为 current"
+        tone: warning
+      - id: keep-current
+        label: 保留原固定 IP
+        note: "current 非空：此路径下原固定 IP 已探测失败，但代码仍以 current 写回 selected 且不输出告警；下一次刷新会再次探测"
+        tone: warning
+      - id: omit-host
+        label: 省略该主机
+        note: "current 为空：stderr 输出 runner-no-proxy-entrypoint: no reachable address for <host>，hosts 不写入该主机行"
+        tone: danger
+      - id: rewrite-hosts
+        label: 生成临时 hosts 内容
+        note: "处理完所有主机后 mktemp 临时文件；若 hosts 文件存在则 grep -vF DOH_MARKER 复制全部非标记行（grep 无匹配以 || true 忽略），非标记行原样保留"
+        tone: info
+      - id: write-in-place
+        label: 原地覆盖 hosts
+        note: "按主机顺序向临时文件追加 ip host DOH_MARKER 行（仅 selected 有值的主机）；cat tmp > DOH_HOSTS_FILE 原地覆盖，避免 bind mount 上 mv 失败；最后 rm -f tmp"
+        tone: info
+      - id: refresh-done
+        label: 刷新完成
+        note: "返回 0，主流程继续 SSH 配置、--once 判断、看门狗与 exec"
+        tone: success
+      - id: refresh-failed
+        label: 刷新失败
+        note: "set -e 下 mktemp、cat 写入或 rm 失败会向上传播；主流程以 refresh_hosts 失败分支向 stderr 打印 hosts refresh failed 后继续执行"
+        tone: danger
+    transitions:
+      - from: hosts-start
+        to: pin-lookup
+        event: 主机列表非空
+        guard: "host_list 至少产生一个主机"
+        action: "取第一个主机执行 pinned_ip"
+      - from: hosts-start
+        to: rewrite-hosts
+        event: 主机列表为空
+        guard: "DOH_HOSTS 去空白后没有主机"
+        action: "跳过逐主机处理，直接生成临时 hosts"
+      - from: pin-lookup
+        to: pin-reachable
+        event: 固定 IP 可达
+        guard: "current 非空且 TCP/<DOH_PROBE_PORT> 探测成功"
+        action: "selected[host]=current，跳过 DoH"
+      - from: pin-lookup
+        to: resolve-doh
+        event: 无固定 IP 或探测失败
+        guard: "current 为空，或 current 非空但 TCP 探测失败"
+        action: "调用 resolve_ipv4 并追加 fallback 候选"
+      - from: pin-reachable
+        to: pin-lookup
+        event: 还有主机
+        guard: "hosts 数组仍有下一个主机"
+        action: "处理下一个 host"
+      - from: pin-reachable
+        to: rewrite-hosts
+        event: 已是最后一个主机
+        guard: "所有主机均已写入 selected"
+        action: "进入临时文件生成"
+      - from: resolve-doh
+        to: doh-failed
+        event: DoH 失败或无应答
+        guard: "curl 返回非零，或输出中抽不到 IPv4"
+        action: "不报错，DoH 候选为空"
+      - from: resolve-doh
+        to: probe-candidates
+        event: 获得候选
+        guard: "DoH 应答或 fallback 至少给出一个候选"
+        action: "按顺序探测候选"
+      - from: doh-failed
+        to: probe-candidates
+        event: 存在 fallback 候选
+        guard: "GHA_DASH_DOH_FALLBACK_IPS 为本主机或全体提供至少一个候选"
+        action: "仅探测 fallback 候选"
+      - from: doh-failed
+        to: no-candidate
+        event: 也没有 fallback
+        guard: "fallback 候选为空"
+        action: "候选集为空，回退 current"
+      - from: probe-candidates
+        to: pin-lookup
+        event: 候选可达且还有主机
+        guard: "某候选探测成功且 hosts 仍有下一个"
+        action: "selected[host]=首个可达候选，处理下一个 host"
+      - from: probe-candidates
+        to: rewrite-hosts
+        event: 候选可达且是最后一个主机
+        guard: "某候选探测成功且所有主机处理完"
+        action: "selected[host]=首个可达候选，进入临时文件生成"
+      - from: probe-candidates
+        to: no-candidate
+        event: 全部候选不可达
+        guard: "所有非空且不等于 current 的候选探测均失败，或没有候选"
+        action: "ip 回退为 current"
+      - from: no-candidate
+        to: keep-current
+        event: 原固定 IP 非空
+        guard: "current 非空"
+        action: "selected[host]=current，不告警"
+      - from: no-candidate
+        to: omit-host
+        event: 原固定 IP 为空
+        guard: "current 为空"
+        action: "告警并省略该主机"
+      - from: keep-current
+        to: pin-lookup
+        event: 还有主机
+        guard: "hosts 数组仍有下一个主机"
+        action: "处理下一个 host"
+      - from: keep-current
+        to: rewrite-hosts
+        event: 已是最后一个主机
+        guard: "所有主机均已处理"
+        action: "进入临时文件生成"
+      - from: omit-host
+        to: pin-lookup
+        event: 还有主机
+        guard: "hosts 数组仍有下一个主机"
+        action: "处理下一个 host"
+      - from: omit-host
+        to: rewrite-hosts
+        event: 已是最后一个主机
+        guard: "所有主机均已处理"
+        action: "进入临时文件生成"
+      - from: rewrite-hosts
+        to: write-in-place
+        event: 临时内容生成成功
+        guard: "mktemp 成功且临时文件已生成"
+        action: "追加 selected 主机行"
+      - from: rewrite-hosts
+        to: refresh-failed
+        event: 临时文件创建失败
+        guard: "mktemp 失败（set -e）"
+        action: "错误向上传播"
+      - from: write-in-place
+        to: refresh-done
+        event: hosts 写回成功
+        guard: "cat 写入与 rm 成功"
+        action: "返回 0"
+      - from: write-in-place
+        to: refresh-failed
+        event: 写回或清理失败
+        guard: "cat 或 rm 失败（set -e）"
+        action: "错误向上传播"
+    notes:
+      - "DOH_ENABLED 为 true 时主流程才调用 refresh_hosts；DOH_HOSTS_FILE 默认 /etc/hosts，DOH_MARKER 默认 # actions-runner-doh，DOH_PROBE_PORT 默认 443。"
+      - "DoH 失败不抛错：resolve_ipv4 以 || return 0 返回空结果，fallback 候选仍可兜底并成功写入 hosts。"
+      - "固定 IP 可达时复用且不重新解析，对应测试 keeps a reachable pinned address and replaces an unreachable one；不可达时跳过原固定 IP 再探测 DoH 与 fallback 候选。"
+      - "候选全部失败时非空原固定 IP 仍被回填，只有 current 为空才输出 no reachable address 并省略该主机行。"
+      - "只重写含 marker 的行：其他行经 grep -vF 原样保留，标记行由 selected 重新生成；用 cat tmp > hosts 原地覆盖，避免 /etc/hosts 为 bind mount 时 mv 失败。"
+      - "watchdog 循环与 --once 的退出分支在 entrypoint-flow 机器；本机器只覆盖 refresh_hosts 的一次执行。"
+  - id: ssh-over-443
+    title: "SSH over 443：写 ssh drop-in → gitconfig insteadOf / safe.directory → ssh-keyscan 一次 → chown"
+    audience: "人类审阅者"
+    summary: "GHA_DASH_GIT_SSH_OVER_443=true 时 setup_git_ssh 解析 runner home 与各路径，覆盖写 ssh_config 的 gha-dash-github.conf，向 gitconfig 写 insteadOf 与 safe.directory（git 缺失时改为追加 INI 段），在缺少 [ssh.github.com]:443 时执行一次 ssh-keyscan，最后按需 chown；失败会被主流程记录但不中止包装命令。"
+    direction: TB
+    initial: ssh-start
+    states:
+      - id: ssh-start
+        label: 开始 SSH 配置
+        note: "runner_home 优先取 GHA_DASH_RUNNER_HOME，否则 /home/runner（目录存在），再否则 HOME 或 /root；ssh_dir、known_hosts、gitconfig 默认 /etc/ssh/ssh_config.d、/etc/ssh/ssh_known_hosts、<home>/.gitconfig，均可由 GHA_DASH_* 覆盖"
+        tone: neutral
+      - id: write-ssh-config
+        label: 写 SSH drop-in
+        note: "mkdir -p ssh_dir；cat 覆盖写 <ssh_dir>/gha-dash-github.conf：Host github.com → HostName ssh.github.com、Port 443、User git、ConnectTimeout 15、ServerAliveInterval 10、ServerAliveCountMax 3"
+        tone: info
+      - id: git-detect
+        label: 检测 git 与 gitconfig
+        note: "mkdir -p dirname(gitconfig) 并 touch gitconfig；command -v git 决定写入方式"
+        tone: info
+      - id: write-gitconfig
+        label: git config 写 gitconfig
+        note: "git config --file 写入 url.git@github.com:.insteadOf=https://github.com/ 与 safe.directory=*"
+        tone: info
+      - id: append-gitconfig
+        label: 追加 gitconfig 段
+        note: "git 不存在时向 gitconfig 追加 [url] 与 [safe] 段的等价 INI 内容；不判重，每次执行都会追加"
+        tone: info
+      - id: keyscan-check
+        label: 检查 known_hosts 标记
+        note: "command -v ssh-keyscan 存在时 mkdir -p dirname(known_hosts) 并 touch；grep -qF [ssh.github.com]:443 判断是否已扫描；ssh-keyscan 不存在则整段跳过"
+        tone: info
+      - id: keyscan-run
+        label: 执行 ssh-keyscan
+        note: "ssh-keyscan -p 443 ssh.github.com >> known_hosts 2>/dev/null || true：stderr 抑制且失败被忽略"
+        tone: info
+      - id: keyscan-skipped
+        label: 跳过 ssh-keyscan
+        note: "known_hosts 已有 [ssh.github.com]:443，不再扫描，避免重复条目"
+        tone: neutral
+      - id: chown-check
+        label: 按需 chown gitconfig
+        note: "仅当 gitconfig 等于 <home>/.gitconfig 且 home 目录存在：stat 取 home 属主后 chown gitconfig，stat/chown 失败均以 || true 忽略"
+        tone: info
+      - id: ssh-done
+        label: SSH 配置完成
+        note: "返回 0，主流程继续 --once、看门狗与 exec"
+        tone: success
+      - id: ssh-failed
+        label: SSH 配置失败
+        note: "mkdir、写 drop-in、git config 或追加 gitconfig 失败在 set -e 下向上传播；主流程打印 ssh setup failed 后继续执行"
+        tone: danger
+    transitions:
+      - from: ssh-start
+        to: write-ssh-config
+        event: 开始执行 setup_git_ssh
+        guard: "无条件"
+        action: "解析 home 与各路径，创建 ssh_dir 并写入 drop-in"
+      - from: write-ssh-config
+        to: ssh-failed
+        event: drop-in 写入失败
+        guard: "mkdir 或重定向写文件失败"
+        action: "set -e 传播，主流程记录 ssh setup failed 后继续"
+      - from: write-ssh-config
+        to: git-detect
+        event: drop-in 写入成功
+        guard: "gha-dash-github.conf 已覆盖"
+        action: "准备 gitconfig 并检测 git"
+      - from: git-detect
+        to: write-gitconfig
+        event: 存在 git
+        guard: "command -v git 成功"
+        action: "用 git config --file 写两条配置"
+      - from: git-detect
+        to: append-gitconfig
+        event: 不存在 git
+        guard: "command -v git 失败"
+        action: "改为追加 INI 段"
+      - from: write-gitconfig
+        to: ssh-failed
+        event: git config 失败
+        guard: "git config 返回非零"
+        action: "set -e 传播，主流程记录失败后继续"
+      - from: write-gitconfig
+        to: keyscan-check
+        event: gitconfig 写入成功
+        guard: "insteadOf 与 safe.directory 已写入"
+        action: "进入 known_hosts 检查"
+      - from: append-gitconfig
+        to: ssh-failed
+        event: 追加失败
+        guard: "重定向写 gitconfig 失败"
+        action: "set -e 传播，主流程记录失败后继续"
+      - from: append-gitconfig
+        to: keyscan-check
+        event: 追加成功
+        guard: "INI 段已写入"
+        action: "进入 known_hosts 检查"
+      - from: keyscan-check
+        to: keyscan-run
+        event: 需要扫描
+        guard: "ssh-keyscan 存在且 known_hosts 不含 [ssh.github.com]:443"
+        action: "执行一次 ssh-keyscan -p 443 ssh.github.com"
+      - from: keyscan-check
+        to: keyscan-skipped
+        event: 已扫描过
+        guard: "known_hosts 已含 [ssh.github.com]:443"
+        action: "跳过扫描"
+      - from: keyscan-check
+        to: chown-check
+        event: 没有 ssh-keyscan
+        guard: "command -v ssh-keyscan 失败"
+        action: "跳过 known_hosts 处理"
+      - from: keyscan-check
+        to: ssh-failed
+        event: known_hosts 准备失败
+        guard: "mkdir 或 touch known_hosts 失败"
+        action: "set -e 传播，主流程记录失败后继续"
+      - from: keyscan-run
+        to: chown-check
+        event: 扫描结束
+        guard: "ssh-keyscan 成功或失败（失败被 || true 忽略）"
+        action: "保留已有 known_hosts 内容，继续"
+      - from: keyscan-skipped
+        to: chown-check
+        event: 跳过扫描
+        guard: "无需改动 known_hosts"
+        action: "继续 chown 检查"
+      - from: chown-check
+        to: ssh-done
+        event: 收尾完成
+        guard: "chown 条件不满足，或 chown 失败被忽略"
+        action: "返回 0"
+    notes:
+      - "仅 GHA_DASH_GIT_SSH_OVER_443=true 时主流程调用 setup_git_ssh；drop-in 每次覆盖写入固定内容。"
+      - "git 存在时用 git config --file 写 url.git@github.com:.insteadOf 与 safe.directory=*；git 缺失时用 here-doc 追加等价段且不判重。"
+      - "known_hosts 仅在缺少 [ssh.github.com]:443 时执行一次 ssh-keyscan；scan 输出追加到文件，stderr 抑制，失败以 || true 忽略，不阻断 setup。"
+      - "ssh-keyscan 不存在时整段跳过；但 mkdir/touch 失败会让 setup_git_ssh 失败。"
+      - "仅当 gitconfig 为 <home>/.gitconfig 且 home 目录存在时才 chown，stat 与 chown 失败都被忽略。"
+      - "失败路径由 entrypoint-flow 捕获并打印 ssh setup failed，之后仍继续 --once、看门狗与 exec。"
+  - id: entrypoint-flow
+    title: "入口主流程：--once → DoH 刷新 → SSH 配置 → 看门狗 → exec 包装命令"
+    audience: "人类审阅者"
+    summary: "脚本按 DoH 开关刷新 hosts，再按开关写 SSH over 443 配置；任一失败只打印日志。--once 在配置后直接 exit 0；否则满足 DOH_ENABLED、DOH_WATCHDOG、正整数 DOH_INTERVAL 时后台启动看门狗循环，最后有参数则 exec 包装命令，无参数则自然结束。"
+    direction: TB
+    initial: parse-args
+    states:
+      - id: parse-args
+        label: 解析参数与环境
+        note: "读取 GHA_DASH_DOH_ENABLED（默认 true）、DOH_URL、HOSTS、FALLBACK_IPS、INTERVAL（默认 45）、PROBE_TIMEOUT（默认 3）、PROBE_PORT（默认 443）、HOSTS_FILE、MARKER、WATCHDOG（默认 true）与 GHA_DASH_GIT_SSH_OVER_443（默认 false）；仅首参为 --once 时 ONCE=true 并 shift"
+        tone: neutral
+      - id: doh-gate
+        label: 判断 DoH 开关
+        note: "DOH_ENABLED 严格等于 true 才刷新；其他任何值都跳过"
+        tone: info
+      - id: refresh-hosts
+        label: 执行 hosts 刷新
+        note: "调用 refresh_hosts（见 hosts-refresh 机器），成功后进入 SSH 配置"
+        tone: info
+      - id: refresh-failed
+        label: hosts 刷新失败
+        note: "refresh_hosts 返回非零时向 stderr 打印 runner-no-proxy-entrypoint: hosts refresh failed，不退出"
+        tone: warning
+      - id: ssh-gate
+        label: 判断 SSH over 443 开关
+        note: "SSH_OVER_443 严格等于 true 才写 SSH 与 git 配置"
+        tone: info
+      - id: ssh-setup
+        label: 执行 SSH 配置
+        note: "调用 setup_git_ssh（见 ssh-over-443 机器）"
+        tone: info
+      - id: ssh-failed
+        label: SSH 配置失败
+        note: "setup_git_ssh 返回非零时向 stderr 打印 runner-no-proxy-entrypoint: ssh setup failed，不退出"
+        tone: warning
+      - id: once-gate
+        label: 判断一次模式
+        note: "ONCE=true 表示 /etc/hosts 已刷新或已跳过，直接结束"
+        tone: info
+      - id: once-exit
+        label: 一次模式退出
+        note: "exit 0；不启动看门狗，也不 exec 包装命令（测试通过 --once 检查 hosts 与 SSH 文件）"
+        tone: success
+      - id: watchdog-gate
+        label: 判断看门狗条件
+        note: "DOH_ENABLED=true、DOH_WATCHDOG=true、DOH_INTERVAL 匹配 ^[0-9]+$ 且大于 0 才启动；0、负数或非数字都禁用"
+        tone: info
+      - id: watchdog-loop
+        label: 后台看门狗循环
+        note: "子 shell 执行 while true：sleep DOH_INTERVAL 后 refresh_hosts >/dev/null 2>&1 || true；后台启动后 disown || true；启动前已完成一次刷新"
+        tone: info
+      - id: exec-command
+        label: exec 包装命令
+        note: "有参数时 exec 参数数组替换当前进程，退出码由包装命令决定"
+        tone: success
+      - id: no-command
+        label: 无参数自然结束
+        note: "没有包装命令时脚本结束；退出码为最后一条命令状态（正常为 0），看门狗若已启动则继续在后台运行"
+        tone: success
+    transitions:
+      - from: parse-args
+        to: doh-gate
+        event: 参数解析完成
+        guard: "无条件"
+        action: "仅首参 --once 置 ONCE=true 并 shift，其余参数保留给 exec"
+      - from: doh-gate
+        to: refresh-hosts
+        event: DoH 启用
+        guard: "DOH_ENABLED 等于 true"
+        action: "调用 refresh_hosts"
+      - from: doh-gate
+        to: ssh-gate
+        event: DoH 禁用
+        guard: "DOH_ENABLED 为任何非 true 值"
+        action: "跳过 hosts 刷新"
+      - from: refresh-hosts
+        to: ssh-gate
+        event: 刷新成功
+        guard: "refresh_hosts 返回 0"
+        action: "继续 SSH 配置判断"
+      - from: refresh-hosts
+        to: refresh-failed
+        event: 刷新失败
+        guard: "refresh_hosts 返回非零"
+        action: "进入失败日志分支"
+      - from: refresh-failed
+        to: ssh-gate
+        event: 记录后继续
+        guard: "无论失败原因"
+        action: "stderr 打印 hosts refresh failed，不退出"
+      - from: ssh-gate
+        to: ssh-setup
+        event: SSH over 443 启用
+        guard: "SSH_OVER_443 等于 true"
+        action: "调用 setup_git_ssh"
+      - from: ssh-gate
+        to: once-gate
+        event: SSH over 443 未启用
+        guard: "SSH_OVER_443 为任何非 true 值"
+        action: "跳过 SSH 与 git 配置"
+      - from: ssh-setup
+        to: once-gate
+        event: SSH 配置成功
+        guard: "setup_git_ssh 返回 0"
+        action: "继续 --once 判断"
+      - from: ssh-setup
+        to: ssh-failed
+        event: SSH 配置失败
+        guard: "setup_git_ssh 返回非零"
+        action: "进入失败日志分支"
+      - from: ssh-failed
+        to: once-gate
+        event: 记录后继续
+        guard: "无论失败原因"
+        action: "stderr 打印 ssh setup failed，不退出"
+      - from: once-gate
+        to: once-exit
+        event: 一次模式
+        guard: "ONCE=true（首参为 --once）"
+        action: "exit 0，不启动看门狗、不 exec 参数"
+      - from: once-gate
+        to: watchdog-gate
+        event: 非常驻模式
+        guard: "ONCE=false"
+        action: "评估看门狗启动条件"
+      - from: watchdog-gate
+        to: watchdog-loop
+        event: 满足看门狗条件
+        guard: "DOH_ENABLED=true 且 DOH_WATCHDOG=true 且 DOH_INTERVAL 为 ^[0-9]+$ 且大于 0"
+        action: "后台启动循环子 shell 并 disown || true"
+      - from: watchdog-gate
+        to: exec-command
+        event: 看门狗不启动且有待执行参数
+        guard: "条件不满足且 $# 大于 0"
+        action: "跳过看门狗，准备 exec 参数"
+      - from: watchdog-gate
+        to: no-command
+        event: 看门狗不启动且无参数
+        guard: "条件不满足且 $# 等于 0"
+        action: "跳过看门狗，脚本自然结束"
+      - from: watchdog-loop
+        to: exec-command
+        event: 看门狗已启动且有参数
+        guard: "$# 大于 0"
+        action: "exec 参数数组替换当前进程"
+      - from: watchdog-loop
+        to: no-command
+        event: 看门狗已启动但无参数
+        guard: "$# 等于 0"
+        action: "不 exec，脚本结束"
+      - from: watchdog-loop
+        to: watchdog-loop
+        event: 周期到期重试
+        guard: "后台 while true 循环永不自行退出"
+        action: "sleep DOH_INTERVAL；refresh_hosts >/dev/null 2>&1 || true；继续下一轮"
+    notes:
+      - "只有首参是 --once 才进入一次模式并 shift；其他位置出现的 --once 会作为包装命令的参数传给 exec。"
+      - "DoH 刷新与 SSH 配置互相独立；任一失败只打印 hosts refresh failed 或 ssh setup failed，不中止后续配置和 exec。"
+      - "看门狗要求 DOH_ENABLED=true、DOH_WATCHDOG=true 且 DOH_INTERVAL 匹配 ^[0-9]+$ 且大于 0；0、负数或非数字都禁用。后台循环先 sleep 再刷新，输出丢弃且失败以 || true 忽略。"
+      - "ONCE=true 时配置完成后直接 exit 0，不启动看门狗也不 exec 参数；对应测试 --once 用例。"
+      - "无 --once 且有包装参数时 exec 参数数组，退出码由包装命令决定；没有参数则脚本自然结束，退出码 0。"
+      - "测试 execs the wrapped command when setup is disabled 覆盖 DOH_ENABLED=false 且无 --once 的 exec 路径。"
