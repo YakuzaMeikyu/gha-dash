@@ -3,8 +3,8 @@
 - 验收类型：`feature`
 - 验收 ID：`no-proxy-runner-entrypoint`
 - 标题：无代理 runner 入口：DoH 解析与 hosts 看门狗 + 可选 Git over SSH 443
-- 定义：`state-machine-evidence/acceptance/no-proxy-runner-entrypoint/acceptance.yaml`（`sha256: dc193846e72447c4af3ca67e77f7ab24c0108b2bdb48eef4aed8ba9751d63155`，23797 bytes）
-- 证据记录：`state-machine-evidence/acceptance/no-proxy-runner-entrypoint/evidence.json`（`sha256: 80541dea45fd0dccf0ac5fba65abfb59eef8ef60a103e59932cf20cab090c574`，4019 bytes）
+- 定义：`state-machine-evidence/acceptance/no-proxy-runner-entrypoint/acceptance.yaml`（`sha256: 060bde8b0a181a3132d836b8a1d85f2b511bac50e7b607fe870e4dc6f8dffdef`，23797 bytes）
+- 证据记录：`state-machine-evidence/acceptance/no-proxy-runner-entrypoint/evidence.json`（`sha256: e54aff31ce5ae2078850d2427fbf21cc99ad62729492279b3620249984d9ec70`，3939 bytes）
 - 基线提交：`f7a8092b557ba12585ba471de7efdd8626574f50`
 - 改动提交：`a5e05f3ec44292c5e20391544e8a1ac9b5303ae3`
 - 绘制方式：由 subagent 直接读取最终源码（`scripts/runner-no-proxy-entrypoint.sh`）、测试（`scripts/runner-no-proxy-entrypoint.test.mjs`）、`git diff f7a8092..a5e05f3` 与 `docs/AUTOSCALING.md` 的 Proxy-less environments 章节后编写定义，运行 `npm run state-machine -- validate` 与 `npm run state-machine -- render` 生成；图片与 HTML 不入 git，通过 PR 附件提供。

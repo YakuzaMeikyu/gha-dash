@@ -14,7 +14,7 @@
   "source": {
     "file": "acceptance.yaml",
     "bytes": 23797,
-    "sha256": "dc193846e72447c4af3ca67e77f7ab24c0108b2bdb48eef4aed8ba9751d63155"
+    "sha256": "060bde8b0a181a3132d836b8a1d85f2b511bac50e7b607fe870e4dc6f8dffdef"
   },
   "machines": [
     {
@@ -22,10 +22,7 @@
       "title": "hosts 解析与原地写回：DoH → 候选探测 → 固定 IP 复用 → cat 临时文件覆盖 hosts",
       "initial": "hosts-start",
       "direction": "TB",
-      "terminal_states": [
-        "refresh-done",
-        "refresh-failed"
-      ],
+      "terminal_states": ["refresh-done", "refresh-failed"],
       "state_count": 13,
       "transition_count": 23,
       "svg": {
@@ -50,10 +47,7 @@
       "title": "SSH over 443：写 ssh drop-in → gitconfig insteadOf / safe.directory → ssh-keyscan 一次 → chown",
       "initial": "ssh-start",
       "direction": "TB",
-      "terminal_states": [
-        "ssh-done",
-        "ssh-failed"
-      ],
+      "terminal_states": ["ssh-done", "ssh-failed"],
       "state_count": 11,
       "transition_count": 16,
       "svg": {
@@ -78,11 +72,7 @@
       "title": "入口主流程：--once → DoH 刷新 → SSH 配置 → 看门狗 → exec 包装命令",
       "initial": "parse-args",
       "direction": "TB",
-      "terminal_states": [
-        "once-exit",
-        "exec-command",
-        "no-command"
-      ],
+      "terminal_states": ["once-exit", "exec-command", "no-command"],
       "state_count": 13,
       "transition_count": 19,
       "svg": {

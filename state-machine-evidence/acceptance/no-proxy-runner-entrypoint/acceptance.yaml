@@ -3,7 +3,7 @@ acceptance:
   kind: feature
   id: no-proxy-runner-entrypoint
   title: "无代理 runner 入口：DoH 解析与 hosts 看门狗 + 可选 Git over SSH 443"
-  ref: '#11'
+  ref: "#11"
 machines:
   - id: hosts-refresh
     title: "hosts 解析与原地写回：DoH → 候选探测 → 固定 IP 复用 → cat 临时文件覆盖 hosts"
