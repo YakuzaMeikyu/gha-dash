@@ -401,6 +401,178 @@ established`. Use one consistent proxy address for the daemon and containers, or
 remove the conflicting `extra_hosts` entry from the `gha-dash` service on Docker
 Desktop.
 
+### Proxy-less environments
+
+When the runner host has no usable proxy (or the proxy cannot reach GitHub),
+the network problem moves into the deployment layer: DNS, the GitHub HTTPS
+handshake and package registries. The recipe below was measured on Windows +
+Docker Desktop with self-hosted runner containers running Docker-in-Docker on
+persistent volumes. It stays in the deployment layer: it does not change the
+autoscaling algorithm and coexists with `runnerEnv` / `hostConfig`.
+
+#### DNS: DoH, TCP probes and a hosts watchdog
+
+A host whose system DNS cannot resolve `github.com` / `api.github.com` can still
+resolve and pin addresses itself:
+
+- The runner entrypoint resolves A records through AliDNS DoH
+  (`https://dns.alidns.com/resolve` with
+  `accept: application/dns-json`) for `github.com`, `api.github.com`,
+  `codeload.github.com`, `ssh.github.com` and the Actions service hostnames
+  (`tokenghub`, `broker`, `run-actions` and `results-receiver` under
+  `actions.githubusercontent.com`).
+- Candidates are the DoH answers plus a configured fallback list. Each candidate
+  is probed on TCP/443 and the first reachable address is written to
+  `/etc/hosts` with a `# actions-runner-doh` marker on the line, so the file can
+  be rewritten in place without touching the other entries.
+- A background watchdog re-probes the pinned addresses every 45 seconds. When a
+  pinned address stops answering it resolves/probes again and rewrites the hosts
+  entries in place; the runner is not restarted, so running jobs are not
+  interrupted.
+- `/etc/hosts` is usually a bind mount created by Docker, so the file is
+  rewritten in place (`cat tmp > /etc/hosts`) instead of being replaced with
+  `mv`, which fails with a busy mount point.
+
+[`scripts/runner-no-proxy-entrypoint.sh`](../scripts/runner-no-proxy-entrypoint.sh)
+implements this flow. Build a derived runner image that runs it before the stock
+`myoung34/github-runner` entrypoint:
+
+```bash
+docker build -f scripts/runner-no-proxy.Dockerfile.example -t github-runner-no-proxy .
+```
+
+The derived image (`scripts/runner-no-proxy.Dockerfile.example`) keeps the
+upstream `CMD` and prepends the helper to the original `/entrypoint.sh`:
+
+```dockerfile
+FROM myoung34/github-runner:latest
+COPY scripts/runner-no-proxy-entrypoint.sh /usr/local/bin/runner-no-proxy-entrypoint.sh
+RUN chmod +x /usr/local/bin/runner-no-proxy-entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/runner-no-proxy-entrypoint.sh", "/entrypoint.sh"]
+CMD ["./bin/Runner.Listener", "run", "--startuptype", "service"]
+```
+
+Use the derived image as `runnerImage` (or `GHA_DASH_RUNNER_IMAGE`). The
+helper's behavior is configured through `runnerEnv`:
+
+| Environment variable         | Default                          | Effect                                                                                                                          |
+| ---------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `GHA_DASH_DOH_ENABLED`       | `true`                           | Resolve and pin addresses before running the wrapped entrypoint.                                                                |
+| `GHA_DASH_DOH_HOSTS`         | `github.com` + listed hosts      | Space- or comma-separated hostnames to resolve and pin.                                                                         |
+| `GHA_DASH_DOH_FALLBACK_IPS`  | unset                            | Fallback candidates: bare IPs for every host or `host=ip1\|ip2` entries, for example `github.com=20.205.243.166\|140.82.121.4`. |
+| `GHA_DASH_DOH_URL`           | `https://dns.alidns.com/resolve` | DoH JSON endpoint (`?name=<host>&type=A` is appended).                                                                          |
+| `GHA_DASH_DOH_INTERVAL`      | `45`                             | Seconds between watchdog probes; `0` or `GHA_DASH_DOH_WATCHDOG=false` disables the watchdog loop.                               |
+| `GHA_DASH_DOH_PROBE_TIMEOUT` | `3`                              | Seconds for each DoH request and TCP/443 probe.                                                                                 |
+| `GHA_DASH_DOH_HOSTS_FILE`    | `/etc/hosts`                     | Hosts file that is rewritten in place; non-marker lines are preserved.                                                          |
+| `GHA_DASH_DOH_MARKER`        | `# actions-runner-doh`           | Line suffix marking managed entries; lines containing it are rewritten on each refresh.                                         |
+| `GHA_DASH_GIT_SSH_OVER_443`  | `false`                          | Also write the git and SSH configuration for Git over SSH on port 443 (see below).                                              |
+| `GHA_DASH_RUNNER_HOME`       | `/home/runner`, else `$HOME`     | Home directory whose `.gitconfig` receives `url.git@github.com:.insteadOf` and `safe.directory` when SSH over 443 is enabled.   |
+| `GHA_DASH_SSH_CONFIG_DIR`    | `/etc/ssh/ssh_config.d`          | Directory for the `gha-dash-github.conf` SSH drop-in.                                                                           |
+| `GHA_DASH_SSH_KNOWN_HOSTS`   | `/etc/ssh/ssh_known_hosts`       | Global known-hosts file filled once with `ssh-keyscan -p 443 ssh.github.com`.                                                   |
+| `GHA_DASH_GITCONFIG`         | `<runner home>/.gitconfig`       | Override the git config path written for SSH over 443.                                                                          |
+
+Run the helper with `--once` to resolve, pin and exit without starting the
+watchdog and without executing the wrapped entrypoint; this is useful for
+checking `/etc/hosts` and DNS behavior inside a container. Without `--once`, the
+helper execs its arguments after starting the watchdog.
+
+#### Git over SSH on port 443
+
+HTTPS to `github.com` can time out while `ssh.github.com:443` still connects.
+When `GHA_DASH_GIT_SSH_OVER_443=true`, the helper routes Git over that port:
+
+- `/etc/ssh/ssh_config.d/gha-dash-github.conf` maps `Host github.com` to
+  `HostName ssh.github.com`, `Port 443`, `User git`, `ConnectTimeout 15`,
+  `ServerAliveInterval 10` and `ServerAliveCountMax 3`.
+- `<runner home>/.gitconfig` gets
+  `[url "git@github.com:"] insteadOf = https://github.com/` and
+  `[safe] directory = *`.
+- `/etc/ssh/ssh_known_hosts` gets `ssh-keyscan -p 443 ssh.github.com` once; the
+  scan is skipped when `[ssh.github.com]:443` is already present.
+
+Provide a read-only deploy key in the runner's persistent home volume
+(`/home/runner/.ssh/id_ed25519`, mode `0600`, owned by the runner user) or as a
+mounted secret; never bake the key into the image, the repository or the
+compose file. `actions/checkout` still performs its default shallow clone, so
+jobs that request full history (`fetch-depth: 0`) remain slow; combine this
+with `gitMirror` / `docker-compose.runner-cache.yml` for those jobs.
+
+#### Dependencies, toolchains and Docker layers
+
+- **npm**: point the tested repository's `.npmrc` at a reachable registry, for
+  example `registry=https://registry.npmmirror.com` with `fund=false` and
+  `audit=false`. Keep the runner `HOME` on a persistent volume so the npm cache
+  is reused across jobs.
+- **setup-node**: pre-seed the tool cache from the Node version already in the
+  runner image: copy Node 26 to
+  `/opt/hostedtoolcache/node/<version>/x64/{bin,lib,include}` and create
+  `/opt/hostedtoolcache/node/<version>/x64.complete`. `actions/setup-node@v4`
+  then reports `Found in cache` instead of downloading from `nodejs.org`.
+- **Rust / Cargo**: when jobs build inside per-worker Docker-in-Docker, build a
+  mirrored base image once per Docker data-root. Start from
+  `rust:1.85-bookworm`, add `/usr/local/cargo/config.toml`:
+
+  ```toml
+  [source.crates-io]
+  replace-with = "rsproxy-sparse"
+  [source.rsproxy-sparse]
+  registry = "sparse+https://rsproxy.cn/index/"
+  ```
+
+  tag the result as `rust:1.85-bookworm` (and label it, for example
+  `cargo-mirror=rsproxy`), idempotently skipping when the tag and label already
+  exist. `docker build --build-arg RUST_IMAGE=rust:1.85-bookworm` then hits the
+  local image and does not fetch crates from crates.io. Reuse build artifacts by
+  pointing the Cargo target directory or `CARGO_TARGET_CACHE_DIR` at the
+  persistent home volume.
+
+- **DinD layer cache**: keep each worker's Docker data-root on a dedicated
+  persistent volume with `overlay2`, so later builds reuse layers and base
+  images. Do not combine `vfs` with frequent forced restarts: we hit
+  `failed to solve: failed to prepare ... stat /var/lib/docker/vfs/dir/<id>: no
+such file or directory`, and restarting the container does not repair the
+  metadata. Stop the worker container, delete that worker's Docker data volume
+  and recreate it; keep the config/home volume so the runner registration
+  survives.
+- With the bundled scale-pool script jobs talk to the host Docker daemon rather
+  than a per-worker DinD; in that setup the host daemon needs the mirrored base
+  images and its own proxy, as described in
+  [Host Docker proxy and base image cache](#host-docker-proxy-and-base-image-cache).
+
+#### gha-dash panel on a network without usable DNS
+
+- Pin a reachable `api.github.com` address in the compose file when the host
+  cannot resolve it, then restart the panel:
+
+  ```yaml
+  services:
+    gha-dash:
+      extra_hosts:
+        - api.github.com:20.205.243.168
+  ```
+
+- Set `GHA_DASH_REFRESH_INTERVAL=300` in `.env` and keep `rateLimitFloor` (for
+  example the default `500`) so refreshes stop below the floor. ETag
+  conditional requests and the Actions-only refresh (no Pull requests or Issues
+  calls) keep each refresh to fewer API requests.
+- The panel's pinned IP is static: unlike the runner watchdog, nothing updates
+  it. When GitHub changes that address, update `extra_hosts` and restart the
+  container.
+
+#### Measured result and limits
+
+- In the measured setup the runner pool failed five consecutive infrastructure
+  jobs before these changes (Docker `vfs` volume corruption and a DinD bridge
+  overlapping the host subnet, producing DNS `EAI_AGAIN`). After the changes two
+  runs of the same commit were green: six executed jobs succeeded and `deploy`
+  was skipped.
+- This only addresses DNS, handshakes and dependency sources; it does not
+  improve GitHub's own bandwidth. Full-history `fetch-depth: 0` checkouts stay
+  slow, and the panel still depends on one pinned address and the API quota.
+  Add the local git mirror from
+  [Containerized runners and Docker jobs](#containerized-runners-and-docker-jobs)
+  where full history matters.
+
 ## Control and status API
 
 - `GET /api/autoscaling` — current `config` and last `status`.
